@@ -3,7 +3,6 @@ import bisect
 import base64
 from collections import Counter
 import copy
-import html
 import json
 import math
 from pathlib import Path
@@ -20,6 +19,7 @@ from PySide6.QtGui import QDesktopServices, QImage, QColor, QGuiApplication
 import server as backend
 from percussion import classify_genres, LoopbackService
 from desktop.timing import PlaybackClock, PulseScheduler, PALETTE, PROFILES, active_line, word_groups
+from desktop.translation import TranslationWorker, translation_key
 
 
 from desktop.preferences import (DEFAULTS, RANGES, ENUMS, THEMES, PALETTES, DARK_DEEP, GENRE_VISUAL_PRESETS,
@@ -89,7 +89,8 @@ class Controller(QObject):
                           queue="", offset=0.0, bpm=0.0, demo=False, message="", loggedIn=False,
                           palette=self.cover_palette, preset="", qrImage="", qrUrl="", qualityScale=1.0,
                           performance="", lyricSource="", special=False, thresholdStatus="",
-                          transitionPhase="", transitionSerial=0, transitionKind="none", pendingCover="")
+                          transitionPhase="", transitionSerial=0, transitionKind="none", pendingCover="",
+                          translationEngine="Local ES → FR / EN · otras combinaciones en línea")
         self._lyric = dict(text="FIESTA", back="", groups=[], translated="", translationStatus="", title=True, egg="", start=0.0)
         self._position = 0.0
         self.clock = PlaybackClock()
@@ -102,13 +103,13 @@ class Controller(QObject):
         self.taps = []
         self.translation_active = False
         self.translation_cache = {}
-        self.translation_pending = set()
         self.evidence = {"genre": "unknown", "source": "unknown"}
         self.stop = threading.Event()
         self.want_audio = threading.Event()
         self.jobs = queue.Queue(maxsize=16)
         self.windows_active = True
         self.incoming.connect(self.receive)
+        self.translator = TranslationWorker(Path(data_dir) / "translations.sqlite3", backend.request, self.incoming.emit)
         self.save_timer = QTimer(self)
         self.save_timer.setSingleShot(True)
         self.save_timer.timeout.connect(self.save)
@@ -121,7 +122,7 @@ class Controller(QObject):
             self.base_settings.update(mood="chill", source="grid")
             self.receive({"kind": "state", "data": self.smoke_state(), "received_at": time.monotonic()})
         else:
-            for target in (self.playback_worker, self.audio_worker, self.job_worker):
+            for target in (self.playback_worker, self.audio_worker, self.job_worker, self.translator.run):
                 threading.Thread(target=target, daemon=True).start()
 
     clean_setting = staticmethod(clean_setting)
@@ -136,6 +137,7 @@ class Controller(QObject):
         self.covered_displays.clear()
         self.painted_displays.clear()
         self.loading_track = True
+        self.translator.submit([])
         self.transition_started = time.monotonic()
         self.clock.update(self.clock.read(), False, self.clock.track)
         self.scheduler.reset(self.transition_started)
@@ -282,6 +284,8 @@ class Controller(QObject):
         self.refresh_profile()
         if key in ("fromLang", "toLang", "upper", "easterEggs", "phrase"):
             self.line_key = None
+        if key in ("fromLang", "toLang"):
+            self.prepare_translations()
         if key == "phrase":
             self.rephrase()
         if key == "qrEnabled" and value:
@@ -329,8 +333,10 @@ class Controller(QObject):
 
     def rephrase(self):
         duration = self._view.get("duration", 0)
-        self.state["lyrics"] = backend.split_phrases(copy.deepcopy(self.raw_lyrics), duration, int(self._settings["phrase"]))
+        self.state["lyrics"] = backend.split_phrases(copy.deepcopy(self.raw_lyrics), duration,
+                                                     int(self._settings["phrase"]), exact="lyrics_status" in self.state)
         self.line_key = None
+        self.prepare_translations()
 
     def apply_music_preset(self):
         track = self.state.get("track") or {}
@@ -484,6 +490,7 @@ class Controller(QObject):
     @Slot()
     def disconnectSpotify(self):
         self.signed_out = True
+        self.translator.submit([])
         self.cancel_track_transition()
         self.logout_pending = True
         backend.CLIENT_ID = ""
@@ -595,6 +602,7 @@ class Controller(QObject):
     @Slot()
     def shutdown(self):
         self.stop.set()
+        self.translator.close()
         self.want_audio.clear()
         self.timer.stop()
         self.save()
@@ -603,34 +611,36 @@ class Controller(QObject):
         try:
             self.jobs.put_nowait(job)
         except queue.Full:
-            if job[0] == "translate":
-                self.translation_pending.discard(job[1])
+            pass
 
     def playback_worker(self):
         track = None
         demo = False
         next_meta = 0
+        retry_lyrics_at = 0
         while not self.stop.is_set():
             if self.signed_out:
                 track = None
                 self.stop.wait(.25)
                 continue
             try:
-                if track is None or demo:
-                    state = backend.build_state()
-                    track = (state.get("track") or {}).get("id")
-                    demo = state.get("demo", False)
-                    self.incoming.emit({"kind": "state", "data": state, "received_at": time.monotonic()})
-                else:
-                    sync = backend.sync_state()
+                load_state = track is None or demo
+                track_changed = False
+                if not load_state:
+                    sync = backend.sync_state(include_lyrics=False)
                     if sync.get("track_id") != track:
                         self.incoming.emit({"kind": "loading", "track": sync.get("track_id")})
-                        state = backend.build_state()
-                        track = (state.get("track") or {}).get("id")
-                        demo = state.get("demo", False)
-                        self.incoming.emit({"kind": "state", "data": state, "received_at": time.monotonic()})
-                    else:
+                        load_state = track_changed = True
+                    elif retry_lyrics_at and time.monotonic() >= retry_lyrics_at:
+                        load_state = True
+                    if not load_state:
                         self.incoming.emit({"kind": "clock", "data": sync, "received_at": time.monotonic()})
+                if load_state:
+                    state = backend.build_state(native=True, force=track_changed)
+                    track = (state.get("track") or {}).get("id")
+                    demo = state.get("demo", False)
+                    retry_lyrics_at = time.monotonic() + 60 if track and not demo and not state.get("lyrics") else 0
+                    self.incoming.emit({"kind": "state", "data": state, "received_at": time.monotonic()})
                 if time.monotonic() > next_meta:
                     next_meta = time.monotonic()+15
                     self.enqueue(("queue",))
@@ -667,7 +677,7 @@ class Controller(QObject):
             except queue.Empty:
                 continue
             try:
-                if self.signed_out and job[0] != "translate":
+                if self.signed_out:
                     continue
                 if job[0] == "cover":
                     track, url = job[1:]
@@ -684,17 +694,6 @@ class Controller(QObject):
                         if len(cover_cache)>100:
                             cover_cache.pop(next(iter(cover_cache)))
                     self.incoming.emit({"kind":"cover", "track":track, "colors":cover_cache[url]})
-                elif job[0] == "translate":
-                    key, text, source, target = job[1:]
-                    if source == target or not any(c.isalpha() for c in text):
-                        translated = text
-                    else:
-                        query = urllib.parse.urlencode({"q": text, "langpair": source+"|"+target})
-                        code, data = backend.request("https://api.mymemory.translated.net/get?"+query, timeout=8)
-                        if code != 200 or str((data or {}).get("responseStatus")) != "200" or (data or {}).get("quotaFinished"):
-                            raise RuntimeError("Servicio de traducción no disponible o cuota agotada")
-                        translated = html.unescape(data["responseData"]["translatedText"])
-                    self.incoming.emit({"kind": "translation", "key": key, "text": translated})
                 elif job[0] == "genre":
                     track, ids = job[1:]
                     tags = []
@@ -717,9 +716,8 @@ class Controller(QObject):
                         items = (data or {}).get("queue", []) if code == 200 else []
                         text = (items[0].get("name", "") + " — " + ", ".join(a.get("name","") for a in items[0].get("artists",[]))) if items else ""
                         self.incoming.emit({"kind": "queue", "text": text})
-            except Exception as exc:
-                if job[0] == "translate":
-                    self.incoming.emit({"kind": "translation", "key": job[1], "text": "", "error": str(exc)[:100]})
+            except Exception:
+                pass
 
     @Slot(object)
     def receive(self, packet):
@@ -774,7 +772,7 @@ class Controller(QObject):
                 self.set_view(title=t.get("name", "Reproduce una canción"), artist=t.get("artist", "Spotify"),
                               cover=t.get("cover") or "", duration=t.get("duration_ms", 0)/1000,
                               demo=bool(data.get("demo")), loggedIn=bool(data.get("logged_in")),
-                              lyricSource=(data.get("lyrics") or [{}])[0].get("source", "Letra sincronizada"),
+                              lyricSource=data.get("lyrics_status", (data.get("lyrics") or [{}])[0].get("source", "")),
                               status="DEMO · conecta Spotify" if data.get("demo") else "SPOTIFY · SINCRONIZADO" if t else "ESPERANDO SPOTIFY")
                 if data.get("error"):
                     self.set_view(status={"premium":"Spotify requiere Premium", "reconnect":"Sesión expirada · reconecta Spotify", "ratelimit":"Spotify limita las consultas · esperando"}.get(data["error"],"Spotify no disponible"))
@@ -797,6 +795,7 @@ class Controller(QObject):
                     self.state["lyrics"] = previous_lines
                 self.loading_track = False
                 self.refresh_profile()
+                self.prepare_translations()
             self.set_view(playing=playing)
             self.update_threshold_status()
         elif kind == "audio":
@@ -829,11 +828,14 @@ class Controller(QObject):
             self.cover_palette = packet["colors"]
             self.refresh_profile()
         elif kind == "translation":
-            self.translation_pending.discard(packet["key"])
             self.translation_cache[packet["key"]] = (packet["text"], packet.get("error", ""))
-            if len(self.translation_cache) > 400:
+            if len(self.translation_cache) > 10000:
                 self.translation_cache.pop(next(iter(self.translation_cache)))
             self.update_translation()
+        elif kind == "translation_cache_error":
+            self.set_view(message="No se pudo guardar el caché de traducciones; se conservan durante esta sesión.")
+        elif kind == "translation_engine":
+            self.set_view(translationEngine=packet["text"])
         elif kind == "queue":
             self.set_view(queue=packet["text"])
         elif kind == "error":
@@ -851,17 +853,34 @@ class Controller(QObject):
             self.pulse.emit(pulse["age"], pulse["duration"], color, pulse.get("drop", False))
 
     def translation_key(self, text):
-        return "|".join((self._settings["fromLang"], self._settings["toLang"], text))
+        return translation_key(text, self._settings["fromLang"], self._settings["toLang"])
+
+    def prepare_translations(self):
+        if self.signed_out or self.loading_track or self.state.get("demo"):
+            self.translator.submit([])
+            return
+        lines = self.state.get("lyrics", [])
+        index = max(0, active_line(lines, self.clock.read()))
+        # Prepare the entire song, starting at the audible passage after a seek.
+        ordered = lines[index:] + lines[:index]
+        jobs = []
+        for line in ordered:
+            text = line.get("text", "")
+            key = self.translation_key(text)
+            if text.strip() and not self.translation_cache.get(key, ("", ""))[0]:
+                jobs.append((key, text, self._settings["fromLang"], self._settings["toLang"]))
+        self.translator.submit(jobs)
 
     def update_translation(self):
         if not self.translation_active:
             return
+        if self._lyric["title"]:
+            self._lyric.update(translated=self._lyric["text"], translationStatus="")
+            self.lyricChanged.emit()
+            return
         text = self._lyric["text"]
         key = self.translation_key(text)
         translated, error = self.translation_cache.get(key, ("", ""))
-        if not translated and not error and key not in self.translation_pending:
-            self.translation_pending.add(key)
-            self.enqueue(("translate", key, text, self._settings["fromLang"], self._settings["toLang"]))
         self._lyric.update(translated=translated or ("Traducción no disponible" if error else "Traduciendo…"), translationStatus=error)
         self.lyricChanged.emit()
 
@@ -893,7 +912,7 @@ class Controller(QObject):
         position = self.clock.read()
         lines = self.state.get("lyrics", [])
         index = active_line(lines, position)
-        title = position < 7 or index < 0
+        title = index < 0 or ("lyrics_status" not in self.state and position < 7)
         key = (self.clock.track, index, title, self._settings["fromLang"], self._settings["toLang"])
         if key != self.line_key:
             self.line_key = key
@@ -906,13 +925,7 @@ class Controller(QObject):
                                translated="", translationStatus="")
             self.lyricChanged.emit()
             self.update_translation()
-            if self.translation_active:
-                for next_line in lines[max(0,index+1):index+4]:
-                    text = next_line.get("text", "")
-                    k = self.translation_key(text)
-                    if k not in self.translation_cache and k not in self.translation_pending:
-                        self.translation_pending.add(k)
-                        self.enqueue(("translate", k, text, self._settings["fromLang"], self._settings["toLang"]))
+            self.prepare_translations()
         if not active:
             return
         if live:

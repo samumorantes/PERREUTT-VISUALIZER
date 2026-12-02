@@ -2,12 +2,13 @@
 from pathlib import Path
 from importlib.metadata import distribution
 import sys
-from PyInstaller.utils.hooks import collect_data_files
+from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs
 
 root = Path(SPECPATH)
 datas = [(str(root / 'desktop' / '*.qml'), 'desktop'),
+         (str(root / 'desktop' / 'translation_models.json'), 'desktop'),
          (str(root / 'desktop' / '*.ttf'), 'desktop'),
-         (str(root / 'desktop' / 'artwork' / 'tv-frame-perreutt-v1.png'), 'desktop/artwork'),
+         (str(root / 'desktop' / 'artwork' / 'tv-frame-perreutt-user.png'), 'desktop/artwork'),
          (str(root / 'desktop' / 'shaders' / '*.qsb'), 'desktop/shaders'),
          (str(root / 'desktop' / 'licenses' / '*.txt'), 'licenses'),
          (str(root / 'fonts' / 'user' / 'pizzadudedotdk.txt'), 'licenses/ArcadeClassic'),
@@ -15,11 +16,13 @@ datas = [(str(root / 'desktop' / '*.qml'), 'desktop'),
          (str(root / 'THIRD_PARTY_NOTICES.md'), '.'),
          (str(root / 'DESKTOP.md'), '.'),
          (str(root / 'docs' / 'PLATFORMS.md'), 'docs'),
+         (str(root / 'docs' / 'LOCAL_TRANSLATION.md'), 'docs'),
          (str(root / 'desktop' / 'FEATURE_PARITY.md'), 'desktop')]
 if sys.platform != 'win32':
     # SoundCard loads CFFI declarations from header files at runtime.
     datas += collect_data_files('soundcard')
-packages = ['PySide6', 'PySide6-Essentials', 'PySide6-Addons', 'shiboken6', 'numpy', 'pyinstaller', 'qrcode']
+packages = ['PySide6', 'PySide6-Essentials', 'PySide6-Addons', 'shiboken6', 'numpy', 'pyinstaller', 'qrcode',
+            'ctranslate2', 'sentencepiece', 'PyYAML']
 packages += ['PyAudioWPatch'] if sys.platform == 'win32' else ['SoundCard', 'cffi', 'pycparser']
 for package in packages:
     dist = distribution(package)
@@ -29,10 +32,11 @@ for package in packages:
             if path.is_file():
                 datas.append((str(path), 'licenses/' + package + '/' + str(file.parent).replace('..', '_')))
 
-a = Analysis(['fiesta_desktop.py'], pathex=[str(root)], binaries=[], datas=datas,
+a = Analysis(['fiesta_desktop.py'], pathex=[str(root)], binaries=collect_dynamic_libs('ctranslate2'), datas=datas,
              hiddenimports=['PySide6.QtQuickControls2', 'PySide6.QtNetwork'],
              excludes=['PySide6.QtWebEngineCore', 'PySide6.QtWebEngineQuick', 'PySide6.QtWebEngineWidgets',
-                       'PySide6.QtWebView', 'PySide6.QtWebChannel', 'tkinter', 'fontTools', 'pip'],
+                       'PySide6.QtWebView', 'PySide6.QtWebChannel', 'tkinter', 'fontTools', 'pip',
+                       'torch', 'transformers', 'tensorflow', 'ctranslate2.converters'],
              noarchive=False)
 # Qt's generic QML hook collects optional modules. Keep only the imports used by
 # this UI, and the Basic controls style. Nothing here uses QtWidgets/WebEngine.

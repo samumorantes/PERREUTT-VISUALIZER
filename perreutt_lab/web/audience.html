@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#07060c">
+<title>PERRE’UTT LAB · Pide tu canción</title>
+<link rel="stylesheet" href="/lab.css">
+</head>
+<body>
+<div class="aurora" aria-hidden="true"></div>
+<main class="shell">
+  <header class="top">
+    <div class="mark" role="img" aria-label="PERRE’UTT"></div>
+    <span class="tag">LAB</span>
+  </header>
+  <p class="kicker">Soirée latina · UTT</p>
+  <h1 class="title">Pide tu canción</h1>
+  <p class="lede">Salsa, bachata o reguetón. La mesa la pone en la pantalla grande.</p>
+
+  <form id="ask" class="card ask" autocomplete="off">
+    <label class="field" for="song"><span>Canción y artista</span>
+      <input id="song" name="song" maxlength="96" required
+             placeholder="La vida es un carnaval — Celia Cruz"></label>
+    <label class="field" for="name"><span>Tu nombre <em>opcional</em></span>
+      <input id="name" name="name" maxlength="24" placeholder="Cómo te llamas"></label>
+    <button id="send" class="neon" type="submit">Pedir</button>
+    <p id="status" class="status" role="status" aria-live="polite"></p>
+  </form>
+
+  <section class="queue" aria-labelledby="queue-title">
+    <div class="queue-head"><h2 id="queue-title">En la mesa</h2><span id="count" class="pill">0</span></div>
+    <ol id="list" class="list"></ol>
+    <p id="empty" class="empty"><strong>La mesa está libre</strong>Nadie ha pedido todavía. Sé quien abre la noche.</p>
+  </section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const list = $('list'), count = $('count'), empty = $('empty'), status = $('status');
+const form = $('ask'), send = $('send'), song = $('song'), name = $('name');
+let timer, sending = false;
+
+function tag(name, className, text) {
+  const node = document.createElement(name);
+  if (className) node.className = className;
+  node.textContent = text;
+  return node;
+}
+
+function render(data) {
+  count.textContent = data.pending;
+  empty.hidden = data.items.length > 0;
+  list.replaceChildren(...data.items.map((item, index) => {
+    const row = document.createElement('li');
+    const body = document.createElement('div');
+    body.className = 'body';
+    body.append(tag('p', 'song', item.song), tag('p', 'by', item.name));
+    row.append(tag('span', 'num', String(index + 1).padStart(2, '0')), body);
+    return row;
+  }));
+}
+
+async function pull() {
+  try {
+    const response = await fetch('/api/queue', {cache: 'no-store'});
+    const data = await response.json();
+    if (data.items) render(data);
+  } catch (error) {
+    status.textContent = 'La mesa no responde. ¿Sigue la Wi-Fi?';
+    status.dataset.tone = 'bad';
+  }
+  clearTimeout(timer);
+  timer = setTimeout(pull, document.hidden ? 15000 : 3000);
+}
+
+form.addEventListener('submit', async event => {
+  event.preventDefault();
+  if (sending) return;
+  sending = send.disabled = true;
+  try {
+    const response = await fetch('/api/request', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({song: song.value, name: name.value})
+    });
+    const data = await response.json();
+    if (response.ok && data.items) {
+      const place = data.items.findIndex(item => item.id === data.item.id) + 1;
+      status.textContent = 'En la mesa · puesto ' + String(place).padStart(2, '0');
+      status.dataset.tone = 'ok';
+      song.value = '';
+      song.focus();
+      render(data);
+    } else {
+      status.textContent = data.message || data.error || 'No se pudo pedir.';
+      status.dataset.tone = 'bad';
+    }
+  } catch (error) {
+    status.textContent = 'Sin conexión con la mesa.';
+    status.dataset.tone = 'bad';
+  }
+  sending = send.disabled = false;
+});
+
+document.addEventListener('visibilitychange', pull);
+pull();
+</script>
+</body>
+</html>

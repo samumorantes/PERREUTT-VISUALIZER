@@ -15,11 +15,13 @@ Uso:
 """
 
 import base64
+from concurrent.futures import ThreadPoolExecutor, wait
 import hashlib
 import html
 import http.server
 import json
 import os
+from pathlib import Path
 import re
 import secrets
 import socketserver
@@ -29,6 +31,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from percussion import classify_genres, loopback
+from lyric_consensus import Candidate, recording_match, select_timeline, valid_timeline
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 CONFIG = os.path.join(BASE, "config.json")
@@ -307,10 +310,12 @@ def fetch_player(token):
 
 def track_info(item):
     imgs = (item.get("album") or {}).get("images") or []
+    artists = item.get("artists") or []
     return {
         "id": item.get("id") or item.get("uri", ""),
         "name": item.get("name", "?"),
         "artist": ", ".join(a.get("name", "") for a in item.get("artists", [])),
+        "primary_artist": artists[0].get("name", "") if artists else "",
         "artist_ids": [a["id"] for a in item.get("artists", []) if a.get("id")],
         "album": (item.get("album") or {}).get("name", ""),
         "duration_ms": item.get("duration_ms", 0),
@@ -469,7 +474,7 @@ def _join_groups(groups):
     return toks
 
 
-def split_phrases(lines, duration, max_words=4):
+def split_phrases(lines, duration, max_words=4, *, exact=False):
     """Convierte líneas largas en FRASES CORTAS (máx. max_words palabras).
 
     Si la fuente trae tiempos por palabra/sílaba (Spicy Lyrics o LRC mejorado),
@@ -515,7 +520,7 @@ def split_phrases(lines, duration, max_words=4):
                 out.append(item)
             continue
         words = ln["text"].split()
-        if len(words) <= MAX_W:
+        if exact or len(words) <= MAX_W:
             item = {"t": round(start, 3), "text": ln["text"]}
             if back:
                 item["back"] = back
@@ -641,7 +646,7 @@ def _parse_spicy(body):
     return out
 
 
-def fetch_lyrics_spicy(track, key):
+def fetch_lyrics_spicy(track, key, timeout=10):
     """API oficial de Spicy Lyrics: mismo catálogo TTML que la extensión.
     Jerarquía del servidor: sync comunitario -> Apple Music -> Spotify."""
     tid = track.get("id") or ""
@@ -650,7 +655,7 @@ def fetch_lyrics_spicy(track, key):
     try:
         st, data = request(SPICY + urllib.parse.quote(tid),
                            headers={"Authorization": "Bearer " + key,
-                                    "Accept": "application/json"}, timeout=10)
+                                    "Accept": "application/json"}, timeout=timeout)
         if st != 200 or not isinstance(data, dict):
             if st not in (200, 404):
                 log("[lyrics] spicy HTTP %s" % st)
@@ -670,7 +675,7 @@ def fetch_lyrics_spicy(track, key):
         return []
 
 
-def fetch_lyrics_spotify(track, token):
+def fetch_lyrics_spotify(track, token, timeout=8):
     """Plan B: endpoint interno de letras de Spotify (usa tu token).
     LINE_SYNCED -> tiempos reales; UNSYNCED -> repartidas por la duración."""
     try:
@@ -678,7 +683,7 @@ def fetch_lyrics_spotify(track, token):
                % urllib.parse.quote(track["id"]))
         st, data = request(url, headers={"Authorization": "Bearer " + token,
                                          "app-platform": "WebPlayer",
-                                         "Accept": "application/json"})
+                                         "Accept": "application/json"}, timeout=timeout)
         if st == 200 and isinstance(data, dict) and data.get("lyrics"):
             ly = data["lyrics"]
             raw_lines = ly.get("lines") or []
@@ -687,7 +692,11 @@ def fetch_lyrics_spotify(track, token):
                 for l in raw_lines:
                     w = (l.get("words") or "").strip()
                     if w:
-                        item = {"t": (l.get("startTimeMs") or 0) / 1000.0, "text": w}
+                        try:
+                            start = int(l.get("startTimeMs")) / 1000.0
+                        except (TypeError, ValueError):
+                            continue
+                        item = {"t": start, "text": w}
                         _extract_back_into(item)
                         out.append(item)
                 if out:
@@ -697,19 +706,20 @@ def fetch_lyrics_spotify(track, token):
                 if ws:
                     dur = track.get("duration_ms", 0) / 1000.0 or 180.0
                     step = min(dur / len(ws), 9.0) if dur else 5.0
-                    return [{"t": round(1.0 + i * step, 3), "text": w} for i, w in enumerate(ws)]
+                    return [{"t": round(1.0 + i * step, 3), "text": w, "kind": "static"}
+                            for i, w in enumerate(ws)]
     except Exception as e:
         print("[lyrics] spclient:", e)
     return []
 
 
-def fetch_lyrics_plain(track):
+def fetch_lyrics_plain(track, timeout=8):
     """Plan C: letras sin sincronizar (lyrics.ovh) repartidas por la duración."""
     try:
         url = "https://api.lyrics.ovh/v1/%s/%s" % (
-            urllib.parse.quote(track["artist"].split(",")[0].strip()),
-            urllib.parse.quote(track["name"]))
-        st, data = request(url)
+            urllib.parse.quote(track.get("primary_artist") or track["artist"].split(",")[0].strip(), safe=""),
+            urllib.parse.quote(track["name"], safe=""))
+        st, data = request(url, timeout=timeout)
         if st == 200 and isinstance(data, dict) and data.get("lyrics"):
             raw = data["lyrics"]
             lines = []
@@ -882,6 +892,142 @@ def _has_backs(lines):
     return any("back" in l for l in lines)
 
 
+# All adapters return candidates; only validated timelines can supply clock times.
+_native_lyrics_cache = {}
+_lyric_queries = ThreadPoolExecutor(max_workers=8, thread_name_prefix="fiesta-lyrics")
+
+
+def _lrclib_candidate(track):
+    params = {"artist_name": track.get("primary_artist") or track["artist"],
+              "track_name": track["name"]}
+    signature = dict(params, album_name=track["album"], duration=round(track["duration_ms"] / 1000))
+    status, data = request(LRCLIB + "/get-cached?" + urllib.parse.urlencode(signature), timeout=1.8)
+    if status == 200 and isinstance(data, dict) and recording_match(track, data) is not None:
+        lrc = data.get("syncedLyrics")
+        lines = parse_lrc(lrc) if isinstance(lrc, str) else []
+        if valid_timeline(lines, track["duration_ms"] / 1000):
+            return Candidate("LRCLIB", "lrclib", lines)
+    status, data = request(LRCLIB + "/search?" + urllib.parse.urlencode(params), timeout=1.8)
+    if status != 200 or not isinstance(data, list):
+        return None
+    found = []
+    for item in data:
+        if not isinstance(item, dict) or (match := recording_match(track, item)) is None:
+            continue
+        lrc = item.get("syncedLyrics")
+        lines = parse_lrc(lrc) if isinstance(lrc, str) else []
+        if valid_timeline(lines, track["duration_ms"] / 1000):
+            found.append((match, lines))
+    if found:
+        return Candidate("LRCLIB", "lrclib", min(found, key=lambda item: item[0])[1])
+    return None
+
+
+def _netease_candidate(track):
+    base = "https://music.163.com/api/"
+    query = {"s": track["name"] + " " + (track.get("primary_artist") or track["artist"]),
+             "type": 1, "limit": 10}
+    status, data = request(base + "search/get?" + urllib.parse.urlencode(query), timeout=1.8)
+    if status != 200 or not isinstance(data, dict) or data.get("code") != 200:
+        return None
+    matches = []
+    for song in (data.get("result") or {}).get("songs", []):
+        if not isinstance(song, dict) or not isinstance(song.get("id"), int):
+            continue
+        artists = [artist.get("name", "") for artist in song.get("artists", []) if isinstance(artist, dict)]
+        duration = song.get("duration")
+        if not artists or not isinstance(duration, (int, float)):
+            continue
+        metadata = {"trackName": song.get("name"), "artistName": artists[0],
+                    "albumName": (song.get("album") or {}).get("name"), "duration": duration / 1000}
+        match = recording_match(track, metadata)
+        if match is not None:
+            matches.append((match, song["id"]))
+    if not matches:
+        return None
+    _, song_id = min(matches)
+    status, data = request(base + "song/lyric?" + urllib.parse.urlencode({"id": song_id, "lv": -1}), timeout=1.8)
+    if status != 200 or not isinstance(data, dict) or data.get("code") != 200:
+        return None
+    lrc = (data.get("lrc") or {}).get("lyric")
+    if not isinstance(lrc, str):
+        return None
+    lines = [line for line in parse_lrc(lrc) if not re.match(r"^(作词|作曲|编曲|制作人)\s*[:：]", line["text"])]
+    return Candidate("NetEase", "netease", lines)
+
+
+def _catalog_candidate(name, origin, lines):
+    if not lines:
+        return None
+    if origin == "spicy":
+        reported = str(lines[0].get("src", "")).casefold()
+        for source in ("spotify", "musixmatch", "lrclib", "netease"):
+            if source in reported:
+                origin = "spotify" if source in ("spotify", "musixmatch") else source
+                break
+    return Candidate(name, origin, lines, timed=origin != "ovh" and lines[0].get("kind") != "static")
+
+
+def _local_candidate(track_id):
+    if not re.fullmatch(r"[a-zA-Z0-9]{22}", track_id):
+        return None
+    path = Path(BASE) / "lyrics" / (track_id + ".lrc")
+    try:
+        with path.open(encoding="utf-8-sig") as stream:
+            text = stream.read(256_001)
+    except (OSError, UnicodeError):
+        return None
+    if len(text) > 256_000:
+        return None
+    lines = parse_lrc(text)
+    offset = re.search(r"\[offset:\s*([+-]?\d{1,7})\s*\]", text, re.IGNORECASE)
+    if offset:
+        seconds = int(offset[1]) / 1000
+        for line in lines:
+            for item in [line, *line.get("words", [])]:
+                for key in ("t", "end"):
+                    if key in item:
+                        item[key] = round(max(0, item[key] + seconds), 3)
+    return Candidate("LRC local", "local", lines)
+
+
+def fetch_native_lyrics(track, token):
+    tid = track["id"]
+    duration = track["duration_ms"] / 1000
+    local = _local_candidate(tid)
+    if local and valid_timeline(local.lines, duration):
+        return local.lines, local.name
+    cached = _native_lyrics_cache.get(tid)
+    if cached and time.monotonic() < cached[0]:
+        return cached[1]
+    jobs = []
+    if SPICY_KEY:
+        jobs.append(lambda: _catalog_candidate("Spicy Lyrics", "spicy", fetch_lyrics_spicy(track, SPICY_KEY, timeout=2.5)))
+    if token:
+        jobs.append(lambda: _catalog_candidate("Spotify", "spotify", fetch_lyrics_spotify(track, token, timeout=2.5)))
+    jobs.extend((lambda: _lrclib_candidate(track), lambda: _netease_candidate(track),
+                 lambda: _catalog_candidate("lyrics.ovh", "ovh", fetch_lyrics_plain(track, timeout=2))))
+    futures = [_lyric_queries.submit(job) for job in jobs]
+    done, pending = wait(futures, timeout=4)
+    for future in pending:
+        future.cancel()
+    candidates = []
+    for future in futures:
+        if future in done:
+            try:
+                candidate = future.result()
+                if candidate:
+                    candidates.append(candidate)
+            except (TypeError, ValueError, AttributeError, OSError) as exc:
+                log("[lyrics] provider:", exc)
+    result = select_timeline(candidates, duration)
+    if tid:
+        # Retry outages and misses sooner than a confirmed catalog result.
+        ttl = 6 * 3600 if result[0] else 60
+        _bounded_cache_set(_native_lyrics_cache, tid, (time.monotonic() + ttl, result), max_size=300)
+    return result
+
+
 # ---------------------------------------------------------------- ritmo (audio analysis)
 def synth_beats(tempo, duration):
     """Beats sintéticos uniformes cuando Spotify no da análisis (o en demo)."""
@@ -954,11 +1100,11 @@ def fetch_rhythm(track, token):
     return {"beats": beats, "bars": beats[::4], "sections": [], "tempo": tempo, "source": "estimated"}
 
 
-def enrich(track, token, max_words=4, force=False):
+def enrich(track, token, max_words=4, force=False, *, include_lyrics=True):
     """Letras + ritmo con caché por canción y por tamaño de frase (6 h).
 
     force=True vuelve a analizar sin leer la caché (API ?force=1)."""
-    tid = "%s|%s" % (track["id"], max_words)
+    tid = "%s|%s" % (track["id"], max_words if include_lyrics else "rhythm")
     cached = None if force else _track_cache.get(tid)
     if cached and time.time() - cached["at"] < 6 * 3600:
         return cached
@@ -966,7 +1112,8 @@ def enrich(track, token, max_words=4, force=False):
     rhythm_source = "estimated"
     if track.get("type") == "track" and tid and not tid.startswith("spotify:local"):
         dur = track.get("duration_ms", 0) / 1000.0 or 240.0
-        lyrics = split_phrases(fetch_lyrics(track, token), dur, max_words)
+        if include_lyrics:
+            lyrics = split_phrases(fetch_lyrics(track, token), dur, max_words)
         rhythm = fetch_rhythm(track, token)
         rhythm_source = rhythm["source"]
         beats, bars, sections, tempo = (rhythm["beats"], rhythm["bars"],
@@ -979,6 +1126,7 @@ def enrich(track, token, max_words=4, force=False):
 
 # ---------------------------------------------------------------- estado / demo
 _player_cache = {"data": None, "at": 0.0, "mw": 4}
+_native_player_cache = {"data": None, "at": 0.0, "mw": 4}
 _ratelimited_until = 0.0   # timestamp hasta el que Spotify nos castigó (429 QUOTA_EXCEEDED)
 _queue_cache = {"items": None, "at": 0.0}      # cola: 1 llamada/min máx
 _cover_cache = {}          # track_id -> URL de portada (permanente)
@@ -1035,7 +1183,7 @@ def _track_brief(item):
     }
 
 
-def _refresh_sync(tok, now):
+def _refresh_sync(tok, now, include_lyrics):
     """Un GET a Spotify: actualiza posición, pista y letra del cache de sync."""
     global _ratelimited_until
     player = fetch_player(tok)
@@ -1050,13 +1198,16 @@ def _refresh_sync(tok, now):
     _sync_cache["prog"] = player.get("progress_ms") or 0
     _sync_cache["pos_at"] = player.get("position_at", time.monotonic())
     tid = (player.get("item") or {}).get("id", "")
-    if tid == _sync_cache["track_id"]:
-        return
+    if tid != _sync_cache["track_id"]:
+        _sync_cache["lyrics"] = []
+        _sync_cache.pop("lyrics_track", None)
     _sync_cache["track_id"] = tid
-    _sync_cache["lyrics"] = fetch_lyrics(_track_brief(player["item"]), tok) if tid else []
+    if tid and include_lyrics and _sync_cache.get("lyrics_track") != tid:
+        _sync_cache["lyrics"] = fetch_lyrics(_track_brief(player["item"]), tok)
+        _sync_cache["lyrics_track"] = tid
 
 
-def sync_state():
+def sync_state(*, include_lyrics=True):
     """Posición extrapolada + letra activa. Como mucho 1 GET a Spotify cada MIN_FETCH.
     Si otro hilo ya está refrescando, este solo extrapola (nunca bloquea)."""
     now = time.time()
@@ -1069,7 +1220,7 @@ def sync_state():
         try:
             tok = access_token()
             if tok:
-                _refresh_sync(tok, now)
+                _refresh_sync(tok, now, include_lyrics)
         finally:
             _sync_lock.release()
     now = time.time()  # refresh may have waited on Spotify and lyric providers
@@ -1079,7 +1230,7 @@ def sync_state():
     out = {"progress_ms": prog, "is_playing": _sync_cache["is_playing"],
            "track_id": _sync_cache["track_id"], "ts": now,
            "health": "synced" if _sync_cache["track_id"] else "waiting"}
-    cur = _current_lyric(_sync_cache["lyrics"], prog / 1000.0)
+    cur = _current_lyric(_sync_cache["lyrics"], prog / 1000.0) if include_lyrics else None
     if cur:
         out["lyric"] = cur
     return out
@@ -1123,8 +1274,9 @@ def _empty_state():
             "tempo": 120.0, "mood": "party", "cover": None}
 
 
-def build_state(max_words=4, force=False):
+def build_state(max_words=4, force=False, *, native=False):
     global _ratelimited_until
+    player_cache = _native_player_cache if native else _player_cache
     if not CLIENT_ID or not load_tokens():
         return demo_state()
     token = access_token()
@@ -1133,21 +1285,21 @@ def build_state(max_words=4, force=False):
     now = time.time()
     # cuota de Spotify agotada: no machacar la API, servir cache hasta que pase el castigo
     if _ratelimited_until > now:
-        if _player_cache["data"]:
-            return _player_cache["data"]
+        if player_cache["data"]:
+            return player_cache["data"]
         return _empty_state()
-    if _player_cache["data"] and _player_cache["mw"] == max_words and now - _player_cache["at"] < 2.0:
-        return _player_cache["data"]
+    if not force and player_cache["data"] and player_cache["mw"] == max_words and now - player_cache["at"] < 2.0:
+        return player_cache["data"]
     if not api_allow():
         # presupuesto agotado: servir el último estado sin gastar cuota
-        if _player_cache["data"]:
-            return _player_cache["data"]
+        if player_cache["data"]:
+            return player_cache["data"]
         return _empty_state()
     player = fetch_player(token)
     out = _empty_state()
     if player.get("error"):
-        if player["error"] == "ratelimit" and _player_cache["data"]:
-            return _player_cache["data"]  # rate-limit transitorio: sirve el último estado
+        if player["error"] == "ratelimit" and player_cache["data"]:
+            return player_cache["data"]  # rate-limit transitorio: sirve el último estado
         if player["error"] == "ratelimit":
             # cuota agotada (429 con Retry-After largo): estado vacío pero SIN error
             # para que el LED muestre WAIT y no OFFLINE/reconnect. Además marcar el
@@ -1158,27 +1310,31 @@ def build_state(max_words=4, force=False):
         out["error"] = player["error"]
         return out
     if not player.get("item"):
-        _player_cache["data"] = out
-        _player_cache["at"] = now
-        _player_cache["mw"] = max_words
+        player_cache["data"] = out
+        player_cache["at"] = now
+        player_cache["mw"] = max_words
         return out
     track = track_info(player["item"])
     out["is_playing"] = player["is_playing"]
     out["progress_ms"] = player["progress_ms"]
     out["position_at"] = player.get("position_at", time.monotonic())
     out["track"] = track
-    enr = enrich(track, token, max_words, force)
-    out["lyrics"] = enr["lyrics"]
+    enr = enrich(track, token, max_words, force and not native, include_lyrics=not native)
+    if native:
+        raw_lyrics, out["lyrics_status"] = fetch_native_lyrics(track, token)
+        out["lyrics"] = raw_lyrics
+    else:
+        raw_lyrics = fetch_lyrics(track, token)
+        out["lyrics"] = enr["lyrics"]
     out["beats"], out["bars"], out["sections"] = enr["beats"], enr["bars"], enr["sections"]
     out["tempo"] = enr["tempo"]
     out["rhythm_source"] = enr["rhythm_source"]
     # mood con letra SIN dividir (energía real), no las frases recortadas del enrich
-    raw_lyrics = fetch_lyrics(track, token)
     out["mood"] = detect_mood(track, enr["tempo"], raw_lyrics)
     out["cover"] = track.get("cover")
-    _player_cache["data"] = out
-    _player_cache["at"] = time.time()
-    _player_cache["mw"] = max_words
+    player_cache["data"] = out
+    player_cache["at"] = time.time()
+    player_cache["mw"] = max_words
     return out
 
 

@@ -50,6 +50,16 @@ La detección reconoce ataques y estima el tempo; no identifica instrumentos ni
 garantiza detectar todos los drops. La traducción depende del servicio y sus
 límites. La captura se procesa localmente: no se guarda ni se envía el audio.
 
+## La soirée
+
+[PERRE’UTT LAB](perreutt_lab/) es la mesa de peticiones de la noche: el público
+escanea un QR desde el móvil y la cola aparece en el portátil del anfitrión con
+un PIN, mientras FIESTA Native pone la pantalla.
+
+```sh
+python -m perreutt_lab.lab
+```
+
 ## Empieza
 
 1. Instala o extrae el paquete de tu sistema. En macOS configura primero

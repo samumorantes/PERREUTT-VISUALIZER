@@ -68,8 +68,34 @@ trabajan fuera del hilo de la interfaz. No incluye Electron, Chromium ni WebView
   mientras el panel está abierto. La lente conserva los límites de la escena,
   evitando repetir o estirar píxeles del borde incluso a curvatura 100.
 - Doble pantalla abre otra ventana **nativa**, colocada en otro monitor si existe.
-  Comparte el mismo reloj. La traducción de MyMemory se sincroniza por frase;
-  requiere Internet y está sujeta a cuota. Cerrar una ventana deja la otra abierta.
+  Comparte el mismo reloj. Al cargar las letras se prepara toda la canción con
+  un hilo independiente, incluso antes de abrir la segunda pantalla.
+  Tras un salto se priorizan la frase actual y las siguientes; las frases repetidas
+  se traducen una sola vez por pareja de idiomas. Hasta 10.000 traducciones se
+  guardan en `translations.sqlite3`, en la carpeta de datos del usuario, y se
+  reutilizan al reiniciar. Español → francés e inglés usan OPUS-MT INT8 local:
+  se descarga solo el modelo seleccionado (88 / 82 MB) la primera vez; después
+  funciona sin Internet para traducir. Se calculan lotes de hasta ocho frases,
+  con dos hilos CPU y un solo modelo en memoria, liberado tras 30 s inactivo.
+  El caché distingue modelo, revisión e idiomas. Las demás combinaciones siguen
+  usando MyMemory por Internet y están sujetas a cuota. La primera escucha puede
+  adelantarse a la preparación, sobre todo durante la descarga. Un fallo no se
+  guarda como traducción: se reintenta tras una espera de 60 segundos.
+  Cerrar una ventana deja la otra abierta.
+  [Elección del modelo, mediciones y fuentes](docs/LOCAL_TRANSLATION.md).
+- **Letras por versión.** FIESTA Native consulta en paralelo Spicy Lyrics (con
+  clave), Spotify (si autoriza el acceso), LRCLIB, NetEase y lyrics.ovh. Compara
+  las palabras en orden y los tiempos de los comienzos comunes. lyrics.ovh solo
+  corrobora el texto. Las búsquedas de LRCLIB y NetEase exigen título y artista
+  compatibles y una diferencia de duración de hasta 2,5 s. Se conservan los
+  tiempos de una sola fuente, incluidas sus sílabas si están disponibles. El
+  estado de la pista muestra cuántas fuentes de tiempos coinciden. Si ninguna
+  ofrece tiempos válidos, se muestra el título de la canción.
+- **LRC propio para un remix.** En la carpeta de datos de FIESTA, guarda el
+  archivo UTF-8 en `lyrics/<id-de-Spotify>.lrc`. El ID es la parte de la URL
+  que sigue a `/track/`, antes de `?`. Cambia de canción y vuelve al remix para
+  que FIESTA lea el archivo. Un LRC válido para ese ID tiene prioridad sobre
+  los catálogos. Puedes añadir `[offset:+250]` para retrasar la letra 250 ms.
 - Minimizar todas las ventanas detiene su animación y libera la captura de audio.
 - Al cambiar de canción, la escena anterior se conserva hasta quedar cubierta.
   La portada se precarga y el contenido nuevo se dibuja detrás de la transición

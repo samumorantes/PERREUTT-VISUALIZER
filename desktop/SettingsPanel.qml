@@ -113,6 +113,7 @@ Popup {
             Hint { text: "La letra original aquí, la traducción en otra ventana." }
             SettingChoice { label: "Idioma original"; settingKey: "fromLang"; labels: ["Español","English","Français","Português","Italiano","Deutsch"]; values: ["es","en","fr","pt","it","de"] }
             SettingChoice { label: "Traducción"; settingKey: "toLang"; labels: ["Español","English","Français","Português","Italiano","Deutsch"]; values: ["es","en","fr","pt","it","de"] }
+            Hint { text: bridge.view.translationEngine }
             GlassButton { width: parent.width; text: "Abrir segunda pantalla"; visible: !panel.translationDisplay; onClicked: bridge.openTranslation() }
             Hint { text: "Traducción por frase con MyMemory. Requiere conexión y está sujeta a cuota." }
         }

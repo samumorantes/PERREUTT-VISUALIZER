@@ -107,10 +107,11 @@ ApplicationWindow {
         height: bridge.settings.tv ? width / 1.51882 : parent.height
         Item {
             id: scene
-            x: bridge.settings.tv ? parent.width * .08506 : 0
-            y: bridge.settings.tv ? parent.height * .09563 : 0
-            width: bridge.settings.tv ? parent.width * .82921 : parent.width
-            height: bridge.settings.tv ? parent.height * .80773 : parent.height
+            // Center on the artwork's screen opening, with overlap beneath the bezel.
+            x: bridge.settings.tv ? parent.width * .494 - width / 2 : 0
+            y: bridge.settings.tv ? parent.height * .075 : 0
+            width: bridge.settings.tv ? parent.width * .865 : parent.width
+            height: bridge.settings.tv ? parent.height * .83 : parent.height
             clip: true
             layer.enabled: true
             layer.textureSize: Qt.size(Math.max(2, Math.round(width * Math.min(1, 1920/width) * bridge.settings.quality * bridge.view.qualityScale)), Math.max(2, Math.round(height * Math.min(1,1920/width) * bridge.settings.quality * bridge.view.qualityScale)))
@@ -262,7 +263,7 @@ ApplicationWindow {
                 }
             }
         }
-        Image { anchors.fill: parent; source: "artwork/tv-frame-perreutt-v1.png"; visible: bridge.settings.tv; asynchronous: true }
+        Image { anchors.fill: parent; source: "artwork/tv-frame-perreutt-user.png"; visible: bridge.settings.tv; asynchronous: true }
     }
     TrackTransition { id: trackCurtain; objectName: "trackCurtain"; anchors.fill: parent; z: 50 }
     Row {

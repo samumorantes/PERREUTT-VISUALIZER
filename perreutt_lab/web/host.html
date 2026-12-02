@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#07060c">
+<title>PERRE’UTT LAB · La mesa</title>
+<link rel="stylesheet" href="/lab.css">
+</head>
+<body>
+<div class="aurora" aria-hidden="true"></div>
+<main class="shell wide">
+  <header class="top">
+    <div class="mark" role="img" aria-label="PERRE’UTT"></div>
+    <span class="tag">La mesa</span>
+  </header>
+
+  <div class="bar">
+    <div>
+      <p class="kicker">Anfitrión</p>
+      <h1 class="title small">La mesa</h1>
+    </div>
+    <button id="clear" class="ghost" type="button">Vaciar</button>
+  </div>
+
+  <div class="board">
+    <section class="card invite">
+      <div class="screen"><img id="qr" alt="Código QR para pedir canciones desde el móvil" hidden></div>
+      <div class="invite-copy">
+        <h2>Que pidan desde el móvil</h2>
+        <p class="url" id="url">—</p>
+        <p class="lede" id="hint">Abre esta dirección en la misma Wi-Fi o enseña el QR.</p>
+        <p class="meta" id="history">Aún no hay sonadas</p>
+        <p class="warn" id="warn" hidden></p>
+      </div>
+    </section>
+
+    <section class="queue">
+      <div class="queue-head"><h2>Peticiones</h2><span id="count" class="pill">0</span></div>
+      <ol id="list" class="list"></ol>
+      <p id="empty" class="empty"><strong>Sin peticiones</strong>Cuando alguien escanee el QR, su canción aparece aquí.</p>
+      <p id="status" class="status" role="status" aria-live="polite"></p>
+    </section>
+  </div>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const list = $('list'), count = $('count'), empty = $('empty'), status = $('status');
+const history = $('history'), qr = $('qr'), url = $('url'), clear = $('clear');
+const hint = $('hint'), warn = $('warn');
+const pin = new URLSearchParams(location.search).get('pin') || sessionStorage.getItem('lab-pin') || '';
+if (pin) sessionStorage.setItem('lab-pin', pin);
+let timer, busy = false;
+
+function say(text, tone) {
+  status.textContent = text;
+  status.dataset.tone = tone || '';
+}
+
+function tag(name, className, text) {
+  const node = document.createElement(name);
+  if (className) node.className = className;
+  node.textContent = text;
+  return node;
+}
+
+function ago(seconds) {
+  const age = Math.max(0, Math.round(Date.now() / 1000 - seconds));
+  if (age < 60) return 'ahora';
+  if (age < 3600) return 'hace ' + Math.round(age / 60) + ' min';
+  return 'hace ' + Math.round(age / 3600) + ' h';
+}
+
+function row(item, index, played) {
+  const line = document.createElement('li');
+  if (played) line.className = 'done';
+  const body = document.createElement('div');
+  body.className = 'body';
+  body.append(tag('p', 'song', item.song), tag('p', 'by', item.name + ' · ' + ago(item.at)));
+  const actions = document.createElement('div');
+  actions.className = 'actions';
+  if (played) {
+    const back = tag('button', 'ghost', 'Devolver');
+    back.addEventListener('click', () => send('undo', item.id));
+    actions.append(back);
+  } else {
+    const play = tag('button', 'go', 'Ya suena');
+    play.addEventListener('click', () => send('played', item.id));
+    const drop = tag('button', 'ghost drop', '✕');
+    drop.setAttribute('aria-label', 'Quitar ' + item.song);
+    drop.addEventListener('click', () => send('remove', item.id));
+    actions.append(play, drop);
+  }
+  line.append(tag('span', 'num', played ? '✓' : String(index + 1).padStart(2, '0')), body, actions);
+  return line;
+}
+
+function render(data) {
+  count.textContent = data.pending;
+  history.textContent = data.playedCount ? data.playedCount + ' sonadas esta noche' : 'Aún no hay sonadas';
+  if (data.url) url.textContent = data.url.replace(/^https?:\/\//, '');
+  if (data.qr) { qr.src = data.qr; qr.hidden = false; }
+  if (data.local) {
+    warn.hidden = false;
+    warn.textContent = 'Solo este equipo: arranca con “python -m perreutt_lab.lab” (sin --local) para que los móviles entren.';
+  }
+  empty.hidden = data.items.length > 0;
+  list.replaceChildren(...data.items.map((item, i) => row(item, i, false))
+    .concat((data.played || []).map(item => row(item, 0, true))));
+}
+
+async function send(op, id) {
+  if (!pin || busy) return;
+  busy = true;
+  try {
+    const response = await fetch('/api/host', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({pin: pin, op: op, id: id})
+    });
+    const data = await response.json();
+    if (!response.ok) { say(data.error || 'No se pudo.', 'bad'); busy = false; return; }
+    render(data);
+    if (op) say('', '');
+  } catch (error) {
+    say('Sin conexión con la mesa.', 'bad');
+  }
+  busy = false;
+}
+
+function poll() {
+  send('', 0);
+  clearTimeout(timer);
+  timer = setTimeout(poll, document.hidden ? 15000 : 3000);
+}
+
+clear.addEventListener('click', () => {
+  if (confirm('¿Vaciar las peticiones pendientes?')) send('clear');
+});
+
+if (!pin) {
+  say('Abre la dirección con PIN que imprime la terminal.', 'bad');
+  clear.disabled = true;
+  hint.hidden = true;
+} else {
+  poll();
+}
+document.addEventListener('visibilitychange', poll);
+</script>
+</body>
+</html>

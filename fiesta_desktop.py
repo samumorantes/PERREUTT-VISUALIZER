@@ -30,6 +30,7 @@ def main():
     parser.add_argument("--smoke-lens", type=float)
     parser.add_argument("--smoke-style", choices=('salsa','bachata','reggaeton'))
     parser.add_argument("--smoke-transition", choices=('tv','shutter','vinyl','flashcolor','none'))
+    parser.add_argument("--smoke-local-translation", choices=('fr', 'en'))
     args = parser.parse_args()
     root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
     data = data_directory()
@@ -199,11 +200,22 @@ def main():
             if args.smoke_transition:
                 report['swap_hidden_in_all_windows'] = transition_checks == [True]
                 report['transition_finished'] = not controller.view['transitionPhase'] and controller.loaded_track == 'next-smoke'
+            if args.smoke_local_translation:
+                from desktop.local_translation import LocalTranslator
+                translator = LocalTranslator(data / 'translation-models')
+                try:
+                    report['local_translation'] = translator.translate(['Baila conmigo esta noche.'], 'es', args.smoke_local_translation)[0]
+                except Exception as exc:
+                    report['local_translation_error'] = str(exc)
+                finally:
+                    translator.release()
             output.with_suffix(".json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
             if sys.stdout:
                 print(json.dumps(report, ensure_ascii=False))
             result_code = 0 if saved and report["frames"] > 10 and not warnings and (not args.smoke_settings or report["settings_visible"]) else 1
             if args.smoke_transition and not (report['swap_hidden_in_all_windows'] and report['transition_finished']):
+                result_code = 1
+            if args.smoke_local_translation and not report.get('local_translation'):
                 result_code = 1
             app.quit()
 

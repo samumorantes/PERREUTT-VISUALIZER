@@ -1,0 +1,64 @@
+{
+  "es-fr": {
+    "repository": "mijuanlo/opus-mt-es-fr-ct2-int8",
+    "revision": "84ebdb353ed7ba0000b1413114fbf935a4c4c6a2",
+    "upstream": "Helsinki-NLP/opus-mt-es-fr",
+    "files": {
+      "README.md": {
+        "size": 2701,
+        "sha256": "bc3c2b474ead9e99771fb19b519be623ce87dc6f632556a902fadc16b4432289"
+      },
+      "config.json": {
+        "size": 1600,
+        "sha256": "1306cab4d36f1c0db403d8a2668a7f1cc2d676d363c27b1b04fdc953cfa83179"
+      },
+      "model.bin": {
+        "size": 84674555,
+        "sha256": "26120c6586c7a6c2c0fe8ef733a3acc84b9581c1c5c0953b4c02d2e3b096f164"
+      },
+      "shared_vocabulary.json": {
+        "size": 1974696,
+        "sha256": "a00793eeb660d0b49ef97b3781cf70140ddbdf41fe79014237e5a4800d97c4da"
+      },
+      "source.spm": {
+        "size": 818689,
+        "sha256": "0807c7b3dabe387a083700920a4b406c7656db09922bf934c25c2fab24706c4d"
+      },
+      "target.spm": {
+        "size": 811963,
+        "sha256": "74ffc930c4af87e3bdec6dde479eb36f05152e1a657ec65dfb923baf4b5d27a9"
+      }
+    }
+  },
+  "es-en": {
+    "repository": "mijuanlo/opus-mt-es-en-ct2-int8",
+    "revision": "c6d7b66328eddcfd6f636f68526d328a07e1a6ca",
+    "upstream": "Helsinki-NLP/opus-mt-es-en",
+    "files": {
+      "README.md": {
+        "size": 2773,
+        "sha256": "f24f93c2eceb98c07300ccc1115c1f0ef27ccc7cfc2cfa15edff797df835ed03"
+      },
+      "config.json": {
+        "size": 1657,
+        "sha256": "e62648bd69ea52b14ec1f41e59ec381a4b49fb846e6c3130af166290b44954d6"
+      },
+      "model.bin": {
+        "size": 79567635,
+        "sha256": "44c5adc2c680f27c14c991e5ab7f74f38b41597153f7123bc8f6455f09a3b38b"
+      },
+      "shared_vocabulary.json": {
+        "size": 1276136,
+        "sha256": "040e48c9d00734f48506e052695837720bd1f6aa01c70636cde83038362baf19"
+      },
+      "source.spm": {
+        "size": 825924,
+        "sha256": "e236ee6d866b635c0142114f8647f39831f9d92534aa2aad75c942f6a78ad0e3"
+      },
+      "target.spm": {
+        "size": 801636,
+        "sha256": "4dd547c24816a335e7b0b2e63376a8f1b3cbfc671eda5ab808dd44fdadaa8791"
+      }
+    }
+  }
+}

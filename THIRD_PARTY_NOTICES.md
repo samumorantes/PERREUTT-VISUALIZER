@@ -2,6 +2,18 @@
 
 ## Native desktop edition
 
+- Local translation: Helsinki-NLP OPUS-MT es-fr and es-en (original model cards:
+  Apache-2.0), converted to CTranslate2 INT8 by mijuanlo (conversion cards: MIT).
+  Original models: https://huggingface.co/Helsinki-NLP/opus-mt-es-fr and
+  https://huggingface.co/Helsinki-NLP/opus-mt-es-en. Conversion provenance and
+  pinned revisions: docs/LOCAL_TRANSLATION.md and desktop/translation_models.json.
+  Upstream Apache-2.0 conditions are retained; conversion metadata does not
+  supersede the original model license. Models download separately at runtime.
+  Apache-2.0 text: licenses/OPUS-MT-Apache-2.0.txt in the packaged application.
+- CTranslate2 4.9.1: MIT, OpenNMT contributors; https://opennmt.net/CTranslate2/.
+  SentencePiece 0.2.1: Apache-2.0, Google; https://github.com/google/sentencepiece.
+  PyYAML (MIT) is a CTranslate2 dependency. Installed notices are bundled.
+
 - macOS uses Qt/PySide6/Shiboken6 6.8.3 (same LGPL-3.0/GPL/commercial licensing
   options), pinned separately while investigating a Qt 6.11 engine teardown
   crash on macOS. Sources: https://download.qt.io/official_releases/QtForPython/pyside6/PySide6-6.8.3-src/

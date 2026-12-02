@@ -9,6 +9,10 @@
 - Presentación Native con identidad PERRE’UTT, captura real y guía de plataformas.
 
 ## En desarrollo — 2026-11-15
+- **PERRE’UTT LAB:** mesa de peticiones de la soirée en un proyecto aparte.
+  El público pide desde el móvil por Wi-Fi (QR opcional) y el anfitrión marca,
+  devuelve o vacía con un PIN. Solo biblioteca estándar; la cola se guarda en
+  JSON y sobrevive a un reinicio.
 - **Mueble PERRE’UTT para Native:** marco grafito/cromado con reflejos magenta
   y cian y tres stickers realizados con los logos originales de la asociación.
   Composición raster local; conserva exactamente el recorte transparente y el
