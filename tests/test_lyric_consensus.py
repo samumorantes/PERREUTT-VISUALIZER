@@ -88,8 +88,10 @@ class LyricConsensusTests(unittest.TestCase):
             try:
                 controller.receive(dict(kind="state", data=state, received_at=time.monotonic()))
                 controller.tick()
-                self.assertEqual(controller.state["lyrics"], [line])
-                self.assertEqual(controller.lyric["text"], line["text"])
+                self.assertEqual([x["text"] for x in controller.state["lyrics"]],
+                                 ["Esta es una frase", "larga con su tiempo", "exacto"])
+                self.assertEqual(controller.raw_lyrics, [line])
+                self.assertEqual(controller.lyric["text"], "Esta es una frase")
                 self.assertFalse(controller.lyric["title"])
             finally:
                 controller.shutdown()

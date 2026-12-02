@@ -9,9 +9,14 @@
 - Presentación Native con identidad PERRE’UTT, captura real y guía de plataformas.
 
 ## En desarrollo — 2026-11-15
-- **Auroras al beat en Chill:** el flujo acelera hasta 5× en cada pulso y
+- **Auroras al beat en Chill:** el flujo acelera hasta 10× en cada pulso y
   vuelve al ritmo normal en medio segundo. El reloj de la aurora es continuo,
   sin saltos, y se congela con movimiento reducido.
+- **Palabras por frase:** el ajuste vuelve a dividir las letras que solo traen
+  tiempos por línea (LRCLIB, LRC); antes se mostraban enteras y el slider no
+  parecía hacer nada.
+- **Icono PERRE’UTT:** el .ico usa el logo cromado sobre fondo oscuro y se
+  regenera con `make_icon.py`.
 - **Transiciones dentro del televisor:** la cortina de cambio de canción se
   recorta al hueco del mueble y queda bajo el marco y los stickers, también en
   la segunda ventana nativa.

@@ -333,8 +333,10 @@ class Controller(QObject):
 
     def rephrase(self):
         duration = self._view.get("duration", 0)
+        # Line-level sources (LRCLIB, plain LRC) still need splitting; word-level
+        # sources keep their real timings because split_phrases uses their tokens.
         self.state["lyrics"] = backend.split_phrases(copy.deepcopy(self.raw_lyrics), duration,
-                                                     int(self._settings["phrase"]), exact="lyrics_status" in self.state)
+                                                     int(self._settings["phrase"]))
         self.line_key = None
         self.prepare_translations()
 

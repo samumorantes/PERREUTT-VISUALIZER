@@ -76,7 +76,7 @@ ApplicationWindow {
             win.seconds += Math.min(frameTime, .1)
             // Aurora flow eases back to normal after each detected beat.
             if (!bridge.settings.reducedMotion)
-                win.flowTime += Math.min(frameTime, .1) * (1 + 4*Math.exp(-win.pulseAge/.18))
+                win.flowTime += Math.min(frameTime, .1) * (1 + 9*Math.exp(-win.pulseAge/.2))
             win.frames++
             win.fpsFrames++; win.fpsTime+=frameTime
             if(win.fpsTime>=1) {
