@@ -9,6 +9,9 @@
 - Presentación Native con identidad PERRE’UTT, captura real y guía de plataformas.
 
 ## En desarrollo — 2026-11-15
+- **Auroras al beat en Chill:** el flujo acelera hasta 5× en cada pulso y
+  vuelve al ritmo normal en medio segundo. El reloj de la aurora es continuo,
+  sin saltos, y se congela con movimiento reducido.
 - **Transiciones dentro del televisor:** la cortina de cambio de canción se
   recorta al hueco del mueble y queda bajo el marco y los stickers, también en
   la segunda ventana nativa.

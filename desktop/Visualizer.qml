@@ -10,6 +10,7 @@ ApplicationWindow {
     property string displayId: translationDisplay ? "translation" : "main"
     property bool qualityReporter: false
     property real seconds: 0
+    property real flowTime: 0
     property real positionSampleTime: 0
     property real songPosition: bridge.position
     property real pulseStart: -100
@@ -73,6 +74,9 @@ ApplicationWindow {
         running: win.rendering
         onTriggered: {
             win.seconds += Math.min(frameTime, .1)
+            // Aurora flow eases back to normal after each detected beat.
+            if (!bridge.settings.reducedMotion)
+                win.flowTime += Math.min(frameTime, .1) * (1 + 4*Math.exp(-win.pulseAge/.18))
             win.frames++
             win.fpsFrames++; win.fpsTime+=frameTime
             if(win.fpsTime>=1) {
@@ -143,6 +147,7 @@ ApplicationWindow {
                 property color colorD: bridge.view.palette[3]
                 property color colorE: bridge.view.palette[4]
                 property real trails: win.motion && bridge.settings.trails && bridge.view.qualityScale>.65 ? 1 : 0
+                property real flow: win.flowTime
                 Behavior on colorA { ColorAnimation { duration: 1200 } }
                 Behavior on colorB { ColorAnimation { duration: 1200 } }
                 Behavior on colorC { ColorAnimation { duration: 1200 } }

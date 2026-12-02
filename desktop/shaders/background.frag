@@ -17,6 +17,7 @@ layout(std140, binding = 0) uniform buf {
     vec4 colorD;
     vec4 colorE;
     float trails;
+    float flow;
 };
 vec3 fluid(vec2 uv, float seconds) {
     vec2 p = (uv-.5)*3.;
@@ -40,8 +41,8 @@ void main() {
     float envelope = (age >= 0. && age < pulseDuration) ? (exp(-1.2*u)-exp(-1.2))/(1.-exp(-1.2)) : 0.;
     vec3 rgb = pulseColor.rgb * envelope * strength;
     if (chill > .5) {
-        rgb = fluid(uv,seconds);
-        if (trails > .5) rgb = rgb*.5 + fluid(uv,seconds-.65)*.3 + fluid(uv,seconds-1.3)*.2;
+        rgb = fluid(uv,flow);
+        if (trails > .5) rgb = rgb*.5 + fluid(uv,flow-.65)*.3 + fluid(uv,flow-1.3)*.2;
         rgb = min(vec3(1.), rgb * (1. + envelope*.25*strength));
     }
     fragColor = vec4(rgb,1.) * qt_Opacity;
