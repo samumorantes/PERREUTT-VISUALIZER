@@ -92,9 +92,13 @@ class NativePreferencesTests(unittest.TestCase):
         self.c.state['lyrics_status'] = 'LRCLIB'
         self.c.raw_lyrics = [dict(t=8, text='Baila conmigo')]
         self.c.setSetting('phrase', 1)
+        self.c.tick()
         self.assertEqual([x['text'] for x in self.c.state['lyrics']], ['Baila', 'conmigo'])
+        self.assertEqual(self.c.lyric['text'], 'Baila')
         self.c.setSetting('phrase', 2)
+        self.c.tick()
         self.assertEqual([x['text'] for x in self.c.state['lyrics']], ['Baila conmigo'])
+        self.assertEqual(self.c.lyric['text'], 'Baila conmigo')
 
     def test_persistence_uses_base_not_active_preset(self):
         self.c.base_settings['font']='system'
