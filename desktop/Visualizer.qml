@@ -263,9 +263,9 @@ ApplicationWindow {
                 }
             }
         }
+        TrackTransition { id: trackCurtain; objectName: "trackCurtain"; anchors.fill: parent }
         Image { anchors.fill: parent; source: "artwork/tv-frame-perreutt-user.png"; visible: bridge.settings.tv; asynchronous: true }
     }
-    TrackTransition { id: trackCurtain; objectName: "trackCurtain"; anchors.fill: parent; z: 50 }
     Row {
         anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 16; spacing: 8
         opacity: win.uiAwake || settingsDrawer.opened ? 1 : 0

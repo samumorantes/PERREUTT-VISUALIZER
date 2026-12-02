@@ -9,6 +9,9 @@
 - Presentación Native con identidad PERRE’UTT, captura real y guía de plataformas.
 
 ## En desarrollo — 2026-11-15
+- **Transiciones dentro del televisor:** la cortina de cambio de canción se
+  recorta al hueco del mueble y queda bajo el marco y los stickers, también en
+  la segunda ventana nativa.
 - **PERRE’UTT LAB:** mesa de peticiones de la soirée en un proyecto aparte.
   El público pide desde el móvil por Wi-Fi (QR opcional) y el anfitrión marca,
   devuelve o vacía con un PIN. Solo biblioteca estándar; la cola se guarda en
