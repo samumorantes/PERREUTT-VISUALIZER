@@ -1,4 +1,4 @@
-param([switch]$SkipBuild, [string]$Compiler, [string]$Version = '2.6.0')
+param([switch]$SkipBuild, [string]$Compiler, [string]$Version = '2.6.1')
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw 'Versión no válida: usa X.Y.Z.' }
@@ -28,5 +28,5 @@ if ($privateFiles) { throw 'El paquete contiene archivos privados; no se generar
 if ($LASTEXITCODE -ne 0) { throw 'Falló Inno Setup.' }
 $artifact = Join-Path $PSScriptRoot "releases/FIESTA-Native-Setup-$Version.exe"
 $digest = (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash.ToLowerInvariant()
-"$digest  $([IO.Path]::GetFileName($artifact))" | Set-Content -LiteralPath "$artifact.sha256" -Encoding ASCII
+[IO.File]::WriteAllText("$artifact.sha256", "$digest  $([IO.Path]::GetFileName($artifact))`n", [Text.Encoding]::ASCII)
 Write-Host "Instalador listo: $artifact"

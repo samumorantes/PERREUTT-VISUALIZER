@@ -83,7 +83,7 @@ python scripts/build_native.py
 python scripts/package_native.py
 ```
 
-En Windows: `setup_desktop.ps1` y `build_installer.ps1 -Version 2.6.0`.
+En Windows: `setup_desktop.ps1` y `build_installer.ps1 -Version 2.6.1`.
 La [guía multiplataforma](docs/PLATFORMS.md) detalla las bibliotecas de Linux,
 los permisos de macOS y cómo ejecutar desde el código.
 

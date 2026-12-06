@@ -8,7 +8,7 @@ import sys
 import tarfile
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = '2.6.0'
+VERSION = '2.6.1'
 
 
 def main():

@@ -107,7 +107,7 @@ python scripts/package_native.py
 
 En Linux sin pantalla, el check necesita `xvfb-run -a` y Mesa. En macOS necesita
 una sesión gráfica. En Windows usa `build_desktop.ps1` y
-`build_installer.ps1 -SkipBuild -Version 2.6.0` (Inno Setup 6).
+`build_installer.ps1 -SkipBuild -Version 2.6.1` (Inno Setup 6).
 
 Los paquetes Unix van a `dist/packages`. PyInstaller no permite compilar macOS
 desde Windows: cada paquete se genera en su propio OS. Qt se distribuye

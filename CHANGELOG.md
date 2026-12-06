@@ -1,5 +1,12 @@
 # FIESTA — changelog
 
+## 2.6.1 — 2026-12-06
+- **Paleta del fluido:** en Ajustes → Guardar, tocar una muestra abre un
+  selector con cuadro de saturación/brillo, barra de tono, muestras rápidas y
+  código hexadecimal. El código sigue disponible para escribirlo a mano.
+- **Instalador Windows 2.6.1:** regenerado con la paleta; se publica con
+  su checksum SHA-256 junto al instalador.
+
 ## 2.6.0 — 2026-11-16
 - Native multiplataforma: Direct3D en Windows, Metal en macOS y OpenGL en Linux.
 - Captura de salida PulseAudio/PipeWire en Linux y BlackHole 2ch en macOS;

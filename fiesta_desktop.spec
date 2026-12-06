@@ -80,7 +80,7 @@ exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name='FIESTA', debug=False,
 coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name='FIESTA')
 if sys.platform == 'darwin':
     app = BUNDLE(coll, name='FIESTA.app', icon=str(root / 'desktop/fiesta.icns'),
-                 bundle_identifier='org.perreutt.fiesta', version='2.6.0',
+                 bundle_identifier='org.perreutt.fiesta', version='2.6.1',
                  info_plist={'NSHighResolutionCapable': True,
                              'NSMicrophoneUsageDescription': 'FIESTA analiza la salida virtual BlackHole para sincronizar los efectos. No selecciona el micrófono físico.',
                              'LSApplicationCategoryType': 'public.app-category.music'})

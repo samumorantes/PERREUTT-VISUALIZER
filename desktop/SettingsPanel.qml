@@ -237,13 +237,31 @@ Popup {
             GlassButton { text: "Borrar todos los presets"; onClicked: panel.confirmAction("presets", "¿Borrar todos los presets guardados?") }
             Heading { text: "PALETA DEL FLUIDO" }
             Toggle { text: "Paleta manual · ignora portada"; checked: bridge.settings.customPal; onToggled: bridge.setSetting("customPal",checked) }
+            Hint { text: "Toca una muestra para elegir el color en la paleta, o escribe su código." }
             Repeater {
                 model: 5
                 Row {
                     required property int index
                     width: parent.width; spacing: 10
-                    Rectangle { width: 36; height: 36; radius: 9; color: bridge.settings.customPalCols[index]; border.color: "#60ffffff" }
-                    TextField { width: parent.width-46; height: 36; text: bridge.settings.customPalCols[index]; maximumLength: 7; selectByMouse: true; color: "white"; onEditingFinished: bridge.setPaletteColor(index,text); background: Rectangle { radius: 8; color: "#30000000"; border.color: "#40ffffff" } }
+                    Button {
+                        width: 36; height: 36; padding: 0
+                        Accessible.name: "Elegir color " + (index + 1)
+                        onClicked: colorPicker.openFor(index, bridge.settings.customPalCols[index])
+                        background: Rectangle {
+                            radius: 9; color: bridge.settings.customPalCols[index]
+                            border.width: 1; border.color: parent.hovered ? "#a0ebd3" : "#60ffffff"
+                        }
+                    }
+                    TextField {
+                        width: parent.width-46; height: 36; maximumLength: 7; selectByMouse: true; color: "white"
+                        text: bridge.settings.customPalCols[index]
+                        onEditingFinished: {
+                            bridge.setPaletteColor(index, text)
+                            // Keep the field following the saved palette, also after a pick with the mouse.
+                            text = Qt.binding(function() { return bridge.settings.customPalCols[index] })
+                        }
+                        background: Rectangle { radius: 8; color: "#30000000"; border.color: "#40ffffff" }
+                    }
                 }
             }
             GlassButton { text: "Colores aleatorios"; onClicked: bridge.randomPalette() }
@@ -261,6 +279,13 @@ Popup {
             GlassButton { width: parent.width; text: "Restablecer configuración"; onClicked: panel.confirmAction("reset", "¿Restablecer los ajustes? Se conservarán tus presets.") }
         }
     }
+    ColorPicker {
+        id: colorPicker
+        parent: panel.contentItem
+        anchors.centerIn: parent
+        onPicked: bridge.setPaletteColor(colorPicker.index, color)
+    }
+    onClosed: colorPicker.close()
     function confirmAction(action, message) { confirmation.action=action; confirmation.message=message; confirmation.open() }
     Popup {
         id: confirmation
