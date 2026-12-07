@@ -6,9 +6,10 @@ import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from perreutt_lab.lab import Queue, build
+from perreutt_lab.lab import Gate, Queue, build
 
 
 class QueueRules(unittest.TestCase):
@@ -73,6 +74,22 @@ class Persistence(unittest.TestCase):
             self.assertEqual([i["song"] for i in data["played"]], ["La vida es un carnaval"])
             self.assertEqual(second.add("Ana", "Ojos así")[0]["id"], data["items"][0]["id"])
 
+    def test_votes_survive_restart_and_matching_requires_the_exact_recording(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "queue.json"
+            queue = Queue(path)
+            original, _ = queue.add("Ana", "La vida es un carnaval", "Célia Cruz")
+            remix, _ = queue.add("Luis", "La vida es un carnaval (Remix)", "Celia Cruz")
+            queue.vote(remix["id"], "192.168.1.40")
+            queue = Queue(path)
+            queue.vote(remix["id"], "192.168.1.40")
+            row = queue.snapshot()["items"][0]
+            self.assertEqual((row["id"], row["votes"]), (remix["id"], 1))
+            self.assertNotIn("voters", row)
+            queue.mark_track({"name": "La vida es un carnaval", "artist": "Celia Cruz"})
+            self.assertEqual(queue.snapshot()["played"][0]["id"], original["id"])
+            self.assertEqual(queue.snapshot()["pending"], 1)
+
 
 class Http(unittest.TestCase):
     @classmethod
@@ -89,10 +106,10 @@ class Http(unittest.TestCase):
         cls.server.server_close()
         cls.tmp.cleanup()
 
-    def call(self, path, payload=None):
+    def call(self, path, payload=None, headers=None):
         body = None if payload is None else json.dumps(payload).encode()
         request = urllib.request.Request(self.base + path, data=body,
-                                         headers={"Content-Type": "application/json"})
+                                         headers={"Content-Type": "application/json", **(headers or {})})
         try:
             with urllib.request.urlopen(request, timeout=5) as response:
                 return response.status, response.read().decode(), response.headers
@@ -139,6 +156,13 @@ class Http(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as error:
             urllib.request.urlopen(request, timeout=5)
         self.assertEqual(error.exception.code, 400)
+
+    def test_pin_rate_limit_and_browser_origin(self):
+        with patch.object(self.server, "pin_gate", Gate(2, 60)):
+            self.assertEqual(self.call("/api/host", {"pin": "0"}, {"Origin": "http://example.test"})[0], 403)
+            self.assertEqual(self.call("/api/host", {"pin": "0"})[0], 403)
+            self.assertEqual(self.call("/api/host", {"pin": "1"})[0], 403)
+            self.assertEqual(self.call("/api/host", {"pin": "4321"})[0], 429)
 
 
 if __name__ == "__main__":

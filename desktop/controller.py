@@ -3,6 +3,7 @@ import bisect
 import base64
 from collections import Counter
 import copy
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -10,8 +11,10 @@ import queue
 import re
 import random
 import threading
+import tempfile
 import time
 import urllib.parse
+import sys
 
 from PySide6.QtCore import QObject, Property, QTimer, Signal, Slot, QUrl, QBuffer, QIODevice
 from PySide6.QtGui import QDesktopServices, QImage, QColor, QGuiApplication
@@ -20,10 +23,16 @@ import server as backend
 from percussion import classify_genres, LoopbackService
 from desktop.timing import PlaybackClock, PulseScheduler, PALETTE, PROFILES, active_line, word_groups
 from desktop.translation import TranslationWorker, translation_key
+from desktop.local_translation import MODELS
+from desktop.playback import LyricCache, follow_spotify, prepare_track, upcoming, read_guest_lyrics
+from desktop.event_mode import set_autostart
+from desktop.version import LATEST, VERSION, release_update
+from perreutt_lab import lab
 
 
 from desktop.preferences import (DEFAULTS, RANGES, ENUMS, THEMES, PALETTES, DARK_DEEP, GENRE_VISUAL_PRESETS,
-                                 PRESET_KEYS, clean_setting, validate, preset_keys, find_preset, is_special, egg_kind, random_palette)
+                                 PRESET_KEYS, clean_setting, clean_calibration, read_preferences, validate,
+                                 preset_keys, find_preset, is_special, egg_kind, random_palette)
 
 
 # Separate from the web server's full-band detector.
@@ -43,7 +52,7 @@ class Controller(QObject):
     presetsChanged = Signal()
     incoming = Signal(object)
 
-    def __init__(self, data_dir, smoke=False):
+    def __init__(self, data_dir, smoke=False, imported=False):
         super().__init__()
         self.smoke = smoke
         self.path = Path(data_dir) / "desktop-settings.json"
@@ -52,18 +61,12 @@ class Controller(QObject):
         self.presets_store = {}
         try:
             saved = json.loads(self.path.read_text(encoding="utf-8"))
-            for key, value in saved.get("settings", {}).items():
-                cleaned = self.clean_setting(key, value)
-                if cleaned is not None:
-                    self._settings[key] = cleaned
-            self.track_settings = saved.get("tracks", {})
-            for key, value in (saved.get("presets", {}) or {}).items():
-                if isinstance(key, str) and key.startswith(("song:","artist:","album:")):
-                    self.presets_store[key] = {k:v for k,v in validate(value).items() if k in PRESET_KEYS}
-        except (OSError, ValueError, TypeError, AttributeError):
+            if isinstance(saved, dict):
+                saved = {key: value for key, value in saved.items() if isinstance(value, dict)}
+            settings, self.track_settings, self.presets_store = read_preferences(saved)
+            self._settings.update(settings)
+        except (OSError, ValueError):
             pass
-        if not isinstance(self.track_settings, dict):
-            self.track_settings = {}
         self.base_settings = copy.deepcopy(self._settings)
         self.active_preset = ""
         self.cover_palette = list(DEFAULTS["customPalCols"])
@@ -82,12 +85,22 @@ class Controller(QObject):
         self.pending_since = 0.
         self.applying_transition = False
         self.signed_out = False
+        self.playback_revision = 0
+        self.lyric_cache = LyricCache(self.path.with_name("lyrics.sqlite3"))
+        self.next_lyrics = []
+        self.next_track_id = ""
+        self.lab_server = None
+        self.lab_track = None
         self.logout_pending = False
         self._view = dict(title="FIESTA", artist="Aplicación nativa · GPU", cover="", playing=False,
                           status="Conectando con Spotify…", genre="Sin clasificar", genreKey="auto",
                           genreOrigin="", audio="Esperando reproducción", duration=0.0, chill=False,
                           queue="", offset=0.0, bpm=0.0, demo=False, message="", loggedIn=False,
                           palette=self.cover_palette, preset="", qrImage="", qrUrl="", qualityScale=1.0,
+                          nextCover="", guest=False, guestLrc="", labUrl="", labQr="", labQueue=[],
+                          clientConfigured=bool(backend.CLIENT_ID) and not smoke, credentialsImported=imported,
+                          version=VERSION, updateVersion="", updatePage="", updateDownload="", updateStatus="",
+                          screens=[], windowsHost=sys.platform == "win32", autostart=False, eventStatus="",
                           performance="", lyricSource="", special=False, thresholdStatus="",
                           transitionPhase="", transitionSerial=0, transitionKind="none", pendingCover="",
                           translationEngine="Local ES → FR / EN · otras combinaciones en línea")
@@ -107,6 +120,7 @@ class Controller(QObject):
         self.stop = threading.Event()
         self.want_audio = threading.Event()
         self.jobs = queue.Queue(maxsize=16)
+        self.preload_jobs = queue.Queue(maxsize=1)
         self.windows_active = True
         self.incoming.connect(self.receive)
         self.translator = TranslationWorker(Path(data_dir) / "translations.sqlite3", backend.request, self.incoming.emit)
@@ -117,13 +131,19 @@ class Controller(QObject):
         self.timer.setInterval(16)
         self.timer.timeout.connect(self.tick)
         self.timer.start()
+        self.lab_timer = QTimer(self)
+        self.lab_timer.setInterval(1200)
+        self.lab_timer.timeout.connect(self.refresh_lab)
         if smoke:
             self._settings.update(mood="chill", source="grid")
             self.base_settings.update(mood="chill", source="grid")
             self.receive({"kind": "state", "data": self.smoke_state(), "received_at": time.monotonic()})
         else:
-            for target in (self.playback_worker, self.audio_worker, self.job_worker, self.translator.run):
+            if self._settings["guestMode"]:
+                self.startGuest("", "", QUrl())
+            for target in (self.playback_worker, self.audio_worker, self.job_worker, self.preload_worker, self.translator.run):
                 threading.Thread(target=target, daemon=True).start()
+            QTimer.singleShot(20000, self, self.checkUpdate)
 
     clean_setting = staticmethod(clean_setting)
 
@@ -173,10 +193,12 @@ class Controller(QObject):
             if not self.render_displays:
                 self.advance_transition()
         elif phase == "painted" and self.render_displays <= self.painted_displays:
+            self.transition_target = None
             self.set_view(transitionPhase="", pendingCover="")
 
     def cancel_track_transition(self):
         self.pending_state = None
+        self.transition_target = None
         self.loading_track = False
         self.set_view(transitionPhase="", pendingCover="")
 
@@ -236,15 +258,7 @@ class Controller(QObject):
             self.viewChanged.emit()
 
     def calibration(self):
-        value = self.track_settings.get(self.clock.track, {})
-        if not isinstance(value, dict):
-            return {}
-        clean = {"genre": value.get("genre", "auto") if value.get("genre", "auto") in PROFILES else "auto"}
-        for key, low, high in (("offset", -500, 500), ("bpm", 40, 240), ("anchor", -3600, 86400)):
-            v = value.get(key)
-            if isinstance(v, (int, float)) and math.isfinite(v) and low <= v <= high:
-                clean[key] = v
-        return clean
+        return clean_calibration(self.track_settings.get(self.clock.track))
 
     def genre(self):
         chosen = self.calibration().get("genre", "auto")
@@ -269,6 +283,8 @@ class Controller(QObject):
         else:
             value = self.clean_setting(key, value)
             if value is None:
+                return
+            if key == "guestMode":
                 return
             self._settings[key] = value
             self.base_settings[key] = copy.deepcopy(value)
@@ -307,7 +323,7 @@ class Controller(QObject):
 
     def update_threshold_status(self):
         base = self._settings["threshold"]
-        if self._settings["source"] != "loopback" or self.state.get("demo"):
+        if (self._settings["source"] != "loopback" and not self.state.get("guest")) or self.state.get("demo"):
             message = "La adaptación actúa sobre la percusión del PC, no sobre el mapa."
         elif not self._settings["autoThreshold"]:
             message = f"Umbral fijo: {base:.2f}"
@@ -322,14 +338,63 @@ class Controller(QObject):
         if self.smoke:
             return
         try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.path.with_suffix(".tmp")
-            tracks = dict(list(self.track_settings.items())[-200:])
-            tmp.write_text(json.dumps({"settings": self.base_settings, "tracks": tracks,
-                                      "presets": self.presets_store}, ensure_ascii=False), encoding="utf-8")
-            tmp.replace(self.path)
+            self.write_preferences(self.path, self.base_settings, self.track_settings, self.presets_store)
         except OSError:
             self.set_view(message="No se pudieron guardar los ajustes.")
+
+    @staticmethod
+    def write_preferences(path, settings, tracks, presets):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tracks = dict(list(tracks.items())[-200:])
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as file:
+            temp = Path(file.name)
+            try:
+                json.dump({"settings": settings, "tracks": tracks, "presets": presets}, file, ensure_ascii=False)
+                file.close()
+                temp.replace(path)
+            finally:
+                file.close()
+                temp.unlink(missing_ok=True)
+
+    @Slot(QUrl)
+    def exportSettings(self, url):
+        if not url.isLocalFile():
+            return
+        path = Path(url.toLocalFile())
+        try:
+            if path.suffix.lower() != ".json" or path.resolve().parent == self.path.parent.resolve():
+                raise OSError()
+            self.write_preferences(path, self.base_settings, self.track_settings, self.presets_store)
+            self.set_view(message="Ajustes, presets y calibraciones exportados.")
+        except OSError:
+            self.set_view(message="Elige un archivo JSON fuera de la carpeta de datos de FIESTA.")
+
+    @Slot(QUrl)
+    def importSettings(self, url):
+        if not url.isLocalFile():
+            return
+        try:
+            with Path(url.toLocalFile()).open(encoding="utf-8-sig") as file:
+                content = file.read(2_000_001)
+            if len(content) > 2_000_000:
+                raise ValueError()
+            settings, tracks, presets = read_preferences(json.loads(content))
+            settings = dict(copy.deepcopy(DEFAULTS), **settings)
+            self.write_preferences(self.path, settings, tracks, presets)
+        except (OSError, ValueError):
+            self.set_view(message="No se pudo importar la configuración. Los ajustes actuales siguen guardados.")
+            return
+        self.base_settings, self.track_settings, self.presets_store = settings, tracks, presets
+        if settings["guestMode"] != bool(self.state.get("guest")):
+            if settings["guestMode"]:
+                self.startGuest("", "", QUrl())
+            else:
+                self.returnSpotify()
+        self.apply_music_preset()
+        self.scheduler.reset(time.monotonic(), reset_adaptation=True)
+        self.grid_cursor = -1
+        self.clearPulse.emit()
+        self.set_view(message="Ajustes, presets y calibraciones importados.")
 
     def rephrase(self):
         duration = self._view.get("duration", 0)
@@ -412,6 +477,8 @@ class Controller(QObject):
 
     @Slot()
     def resetSettings(self):
+        if self._settings["guestMode"]:
+            self.returnSpotify()
         self.base_settings = copy.deepcopy(DEFAULTS)
         self._settings = copy.deepcopy(DEFAULTS)
         self.active_preset = ""
@@ -476,9 +543,13 @@ class Controller(QObject):
 
     @Slot()
     def prepareQR(self):
-        import qrcode
         tid = (self.state.get("track") or {}).get("id", "")
         url = "https://open.spotify.com/track/"+tid if re.fullmatch(r"[A-Za-z0-9]{22}",tid) else "https://open.spotify.com/"
+        self.set_view(qrImage=self.qr_image(url), qrUrl=url)
+
+    @staticmethod
+    def qr_image(url):
+        import qrcode
         qr = qrcode.QRCode(border=4, error_correction=qrcode.constants.ERROR_CORRECT_M)
         qr.add_data(url); qr.make(fit=True)
         matrix = qr.get_matrix(); n = len(matrix)
@@ -487,14 +558,144 @@ class Controller(QObject):
             for x,black in enumerate(row):
                 img.setPixelColor(x,y,QColor("black" if black else "white"))
         buffer = QBuffer(); buffer.open(QIODevice.OpenModeFlag.WriteOnly); img.save(buffer,"PNG")
-        self.set_view(qrImage="data:image/png;base64,"+base64.b64encode(bytes(buffer.data())).decode(),qrUrl=url)
+        return "data:image/png;base64,"+base64.b64encode(bytes(buffer.data())).decode()
+
+    @Slot(bool)
+    def setLab(self, enabled):
+        if enabled and self.lab_server is None:
+            try:
+                server = lab.build(data=self.path.with_name("lab-queue.json"))
+            except OSError:
+                self.set_view(message="No se pudo abrir LAB en el puerto 8099. Cierra la otra mesa y vuelve a intentar.")
+                return
+            threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .1}, daemon=True).start()
+            self.lab_server = server
+            self.lab_track = None
+            self.set_view(labUrl=server.lan_url, labQr=self.qr_image(server.lan_url),
+                          message="LAB abierto para los móviles de la misma red Wi-Fi.")
+            self.refresh_lab()
+            self.lab_timer.start()
+        elif not enabled and self.lab_server:
+            self.lab_timer.stop()
+            self.lab_server.shutdown()
+            self.lab_server.server_close()
+            self.lab_server = None
+            self.set_view(labUrl="", labQr="", labQueue=[])
+
+    def refresh_lab(self):
+        if not self.lab_server:
+            return
+        track = self.state.get("track") or {}
+        if self.clock.playing and track and not self.state.get("demo") and track["id"] != self.lab_track:
+            try:
+                self.lab_server.queue.mark_track(track)
+                self.lab_track = track["id"]
+            except OSError:
+                self.set_view(message="LAB no pudo actualizar la cola en disco.")
+        pending = self.lab_server.queue.snapshot()["items"]
+        self.set_view(labQueue=[item["song"] + (" — " + item["artist"] if item.get("artist") else "") for item in pending])
+
+    @Slot()
+    def openLabDesk(self):
+        if self.lab_server:
+            port = self.lab_server.server_address[1]
+            QDesktopServices.openUrl(QUrl(f"http://127.0.0.1:{port}/mesa"))
+
+    @Slot()
+    def copyLabPin(self):
+        if self.lab_server:
+            QGuiApplication.clipboard().setText(self.lab_server.pin)
+            self.set_view(message="PIN de la mesa copiado.")
+
+    @Slot(str, str, QUrl)
+    def startGuest(self, title, artist, url):
+        path = None
+        lines = []
+        if not url.isEmpty():
+            path = Path(url.toLocalFile()) if url.isLocalFile() else None
+            try:
+                if path is None or path.suffix.lower() != ".lrc":
+                    raise ValueError("Elige un archivo LRC local.")
+                lines = read_guest_lyrics(path)
+            except (OSError, UnicodeError, ValueError) as exc:
+                self.set_view(message=str(exc) if isinstance(exc, ValueError) and not isinstance(exc, UnicodeError)
+                              else "No se pudo leer el archivo LRC. Usa texto UTF-8.")
+                return
+        title = lab.tidy(title, 96) or (path.stem[:96] if path else "Modo invitado")
+        artist = lab.tidy(artist, 96)
+        track_id = "guest:" + hashlib.sha256(f"{title}\0{artist}\0{path or ''}".encode()).hexdigest()[:24]
+        self.base_settings["guestMode"] = self._settings["guestMode"] = True
+        self.playback_revision += 1
+        self.cancel_track_transition()
+        self.loaded_track = None
+        self.next_lyrics = []
+        duration = max(lines[-1].get("end", lines[-1]["t"]), lines[-1]["t"]) + 5 if lines else 0
+        data = dict(guest=True, track=dict(id=track_id, name=title, artist=artist, duration_ms=duration*1000),
+                    is_playing=not lines, lyrics=lines, lyrics_status="LRC local" if lines else "", progress_ms=0)
+        self.set_view(guestLrc=path.name if path else "", nextCover="", queue="", qrImage="", message="")
+        self.receive(dict(kind="state", data=data, received_at=time.monotonic()))
+        self.settingsChanged.emit()
+        self.save_timer.start(300)
+
+    @Slot(bool, float)
+    def syncGuest(self, playing, position):
+        if not self.state.get("guest") or not math.isfinite(position) or not 0 <= position <= 86400:
+            return
+        self.receive(dict(kind="clock", data=dict(track_id=self.clock.track, is_playing=playing, progress_ms=position*1000),
+                          received_at=time.monotonic()))
+
+    @Slot()
+    def returnSpotify(self):
+        self.base_settings["guestMode"] = self._settings["guestMode"] = False
+        self.playback_revision += 1
+        self.cancel_track_transition()
+        self.clock.update(self.clock.read(), False, self.clock.track)
+        self.set_view(guest=False, guestLrc="", playing=False, status="Conectando con Spotify…")
+        self.settingsChanged.emit()
+        self.save_timer.start(300)
+
+    @Slot(bool)
+    def setAutostart(self, enabled):
+        try:
+            self.set_view(autostart=set_autostart(enabled))
+        except OSError:
+            self.set_view(message="Windows no pudo actualizar el inicio automático.")
+
+    @Slot()
+    def openFocusSettings(self):
+        if sys.platform == "win32":
+            QDesktopServices.openUrl(QUrl("ms-settings:notifications"))
+
+    @Slot()
+    def spotifyDashboard(self):
+        QDesktopServices.openUrl(QUrl("https://developer.spotify.com/dashboard"))
+
+    @Slot()
+    def copySpotifyCallback(self):
+        QGuiApplication.clipboard().setText(backend.REDIRECT_URI)
+        self.set_view(message="Dirección de redirección copiada.")
+
+    @Slot()
+    def checkUpdate(self):
+        if self.smoke or self._view["updateStatus"] == "Buscando actualizaciones…":
+            return
+        self.set_view(updateStatus="Buscando actualizaciones…")
+        self.enqueue(("update",))
+
+    @Slot(bool)
+    def openUpdate(self, download):
+        url = self._view["updateDownload" if download else "updatePage"]
+        if url:
+            QDesktopServices.openUrl(QUrl(url))
 
     @Slot()
     def disconnectSpotify(self):
         self.signed_out = True
-        self.translator.submit([])
+        if not self._settings["guestMode"]:
+            self.translator.submit([])
         self.cancel_track_transition()
         self.logout_pending = True
+        self.playback_revision += 1
         backend.CLIENT_ID = ""
         def clear_credentials():
             try:
@@ -507,6 +708,9 @@ class Controller(QObject):
             except OSError:
                 self.incoming.emit({"kind":"logout_done", "error":True})
         threading.Thread(target=clear_credentials,daemon=True).start()
+        if self._settings["guestMode"]:
+            self.set_view(loggedIn=False, message="Sesión local desconectada.")
+            return
         self.state = {}; self.raw_lyrics = []; self.loaded_track = None
         self.clock.update(0,False,None); self.want_audio.clear(); self.clearPulse.emit()
         self.line_key = None
@@ -559,19 +763,11 @@ class Controller(QObject):
             self.set_view(message="Terminando la desconexión; espera un momento.")
             return
         client_id = client_id.strip()
-        if client_id:
-            if not re.fullmatch(r"[A-Fa-f0-9]{32}", client_id):
-                self.set_view(message="El Client ID de Spotify debe tener 32 caracteres hexadecimales.")
-                return
-            try:
-                Path(backend.CONFIG).write_text(json.dumps({"client_id": client_id}), encoding="utf-8")
-                backend.CLIENT_ID = client_id
-            except OSError:
-                self.set_view(message="No se pudo guardar el Client ID.")
-                return
-        if not backend.CLIENT_ID:
-            backend.CLIENT_ID = backend.load_client_id()
-        if not backend.CLIENT_ID:
+        if client_id and not re.fullmatch(r"[A-Fa-f0-9]{32}", client_id):
+            self.set_view(message="El Client ID de Spotify debe tener 32 caracteres hexadecimales.")
+            return
+        client_id = client_id or backend.CLIENT_ID or backend.load_client_id()
+        if not client_id:
             self.set_view(message="Introduce tu Client ID de Spotify para conectar.")
             return
         # Only authorization opens a browser, never the visualizer/rendering.
@@ -589,21 +785,36 @@ class Controller(QObject):
                             self._html("<h2>FIESTA</h2><p>Ya puedes cerrar esta pestaña y volver a la aplicación.</p>")
                         else:
                             self._send(404, "Not found", "text/plain")
-                if backend.port_in_use(backend.PORT):
-                    self.set_view(message=f"El puerto {backend.PORT} está ocupado. Cierra el servidor web de FIESTA antes de reconectar Spotify. La sesión importada sigue disponible.")
-                    return
                 auth = backend.Server(("127.0.0.1", backend.PORT), AuthHandler)
-                threading.Thread(target=auth.serve_forever, daemon=True).start()
+                threading.Thread(target=auth.serve_forever, kwargs={"poll_interval": .1}, daemon=True).start()
                 self.auth_server = auth
-            QDesktopServices.openUrl(QUrl(f"http://127.0.0.1:{backend.PORT}/login"))
+        except OSError:
+            self.set_view(message=f"No se pudo usar el puerto {backend.PORT}. Cierra el FIESTA web u otra app que use ese puerto y reintenta con la misma dirección de redirección.")
+            return
+        try:
+            Path(backend.CONFIG).write_text(json.dumps({"client_id": client_id}), encoding="utf-8")
+        except OSError:
+            self.set_view(message="No se pudo guardar el Client ID.")
+            return
+        backend.CLIENT_ID = client_id
+        self.set_view(clientConfigured=True)
+        if QDesktopServices.openUrl(QUrl(f"http://127.0.0.1:{backend.PORT}/login")):
             self.signed_out = False
+            self.playback_revision += 1
+            if self._settings["guestMode"]:
+                self.returnSpotify()
             self.set_view(message=f"Autoriza Spotify. Redirect URI: {backend.REDIRECT_URI}")
-        except OSError as exc:
-            self.set_view(message="No se pudo abrir la autorización: " + str(exc))
+        else:
+            self.set_view(message="No se pudo abrir el navegador de autorización.")
 
     @Slot()
     def shutdown(self):
         self.stop.set()
+        self.setLab(False)
+        auth = getattr(self, "auth_server", None)
+        if auth:
+            auth.shutdown()
+            auth.server_close()
         self.translator.close()
         self.want_audio.clear()
         self.timer.stop()
@@ -616,39 +827,32 @@ class Controller(QObject):
             pass
 
     def playback_worker(self):
-        track = None
-        demo = False
-        next_meta = 0
-        retry_lyrics_at = 0
+        follow_spotify(self.stop, self.spotify_session, self.lyric_cache, self.incoming.emit, self.enqueue)
+
+    def spotify_session(self):
+        return self.playback_revision, not self.signed_out and not self.base_settings["guestMode"]
+
+    def preload_worker(self):
+        prepared = {}
         while not self.stop.is_set():
-            if self.signed_out:
-                track = None
-                self.stop.wait(.25)
+            try:
+                revision, track, next_track, token = self.preload_jobs.get(timeout=.25)
+            except queue.Empty:
+                continue
+            if self.spotify_session() != (revision, True):
                 continue
             try:
-                load_state = track is None or demo
-                track_changed = False
-                if not load_state:
-                    sync = backend.sync_state(include_lyrics=False)
-                    if sync.get("track_id") != track:
-                        self.incoming.emit({"kind": "loading", "track": sync.get("track_id")})
-                        load_state = track_changed = True
-                    elif retry_lyrics_at and time.monotonic() >= retry_lyrics_at:
-                        load_state = True
-                    if not load_state:
-                        self.incoming.emit({"kind": "clock", "data": sync, "received_at": time.monotonic()})
-                if load_state:
-                    state = backend.build_state(native=True, force=track_changed)
-                    track = (state.get("track") or {}).get("id")
-                    demo = state.get("demo", False)
-                    retry_lyrics_at = time.monotonic() + 60 if track and not demo and not state.get("lyrics") else 0
-                    self.incoming.emit({"kind": "state", "data": state, "received_at": time.monotonic()})
-                if time.monotonic() > next_meta:
-                    next_meta = time.monotonic()+15
-                    self.enqueue(("queue",))
+                tid = next_track["id"]
+                if tid not in prepared:
+                    details = prepare_track(next_track, token, self.lyric_cache)
+                    if details["lyrics"]:
+                        prepared[tid] = details["lyrics"]
+                        if len(prepared) > 2:
+                            prepared.pop(next(iter(prepared)))
+                if tid in prepared and not self.stop.is_set():
+                    self.incoming.emit(dict(kind="preloaded", revision=revision, track=track, next_id=tid, lyrics=prepared[tid]))
             except Exception as exc:
-                self.incoming.emit({"kind": "error", "text": "Spotify: " + str(exc)[:180]})
-            self.stop.wait(1 if demo or track is None else .25)
+                backend.log("[preload]", str(exc)[:100])
 
     def audio_worker(self):
         sequence = None
@@ -679,7 +883,16 @@ class Controller(QObject):
             except queue.Empty:
                 continue
             try:
-                if self.signed_out:
+                if job[0] == "update":
+                    code, data = backend.request(LATEST, headers={"Accept": "application/vnd.github+json"}, timeout=5)
+                    try:
+                        update = release_update(data if code == 200 else None)
+                        status = "Actualización disponible" if update else "Tienes la versión más reciente."
+                    except (ValueError, TypeError):
+                        update, status = {}, "No se pudo consultar GitHub. Prueba de nuevo."
+                    self.incoming.emit(dict(kind="update", status=status, data=update))
+                    continue
+                if not self.spotify_session()[1]:
                     continue
                 if job[0] == "cover":
                     track, url = job[1:]
@@ -711,13 +924,21 @@ class Controller(QObject):
                                 artist_cache.pop(next(iter(artist_cache)))
                         tags.extend(artist_cache.get(artist, []))
                     self.incoming.emit({"kind": "genre", "track": track, "data": classify_genres(tags)})
-                elif job[0] == "queue" and backend.api_allow():
+                elif job[0] == "queue":
+                    revision, current = job[1:]
+                    if self.spotify_session() != (revision, True):
+                        continue
                     token = backend.access_token()
-                    if token:
-                        code, data = backend.request("https://api.spotify.com/v1/me/player/queue", headers={"Authorization": "Bearer "+token}, timeout=3)
-                        items = (data or {}).get("queue", []) if code == 200 else []
-                        text = (items[0].get("name", "") + " — " + ", ".join(a.get("name","") for a in items[0].get("artists",[]))) if items else ""
-                        self.incoming.emit({"kind": "queue", "text": text})
+                    items = upcoming(token)
+                    if items is None:
+                        continue
+                    next_track = next((item for item in items if item["id"] != current), None)
+                    self.incoming.emit(dict(kind="queue", revision=revision, track=current, next_track=next_track))
+                    if next_track:
+                        try:
+                            self.preload_jobs.put_nowait((revision, current, next_track, token))
+                        except queue.Full:
+                            pass
             except Exception:
                 pass
 
@@ -726,7 +947,9 @@ class Controller(QObject):
         if self.stop.is_set():
             return
         kind, now = packet["kind"], time.monotonic()
-        if self.signed_out and kind in ("loading","state","clock","queue","genre","cover"):
+        if "revision" in packet and self.spotify_session() != (packet["revision"], True):
+            return
+        if self.signed_out and kind in ("genre", "cover"):
             return
         if kind == "logout_done":
             self.logout_pending = False
@@ -734,6 +957,22 @@ class Controller(QObject):
                 self.set_view(message="No se pudo borrar la credencial local; revisa los permisos de la carpeta de datos.")
         elif kind == "loading":
             self.begin_track_transition(packet.get("track"))
+            self.next_lyrics = []
+            self.next_track_id = ""
+            self.set_view(queue="")
+        elif kind == "playback_health":
+            error = packet["error"]
+            status = {"paused": "SPOTIFY · EN PAUSA", "reconnect": "Spotify · reconectando la sesión",
+                      "premium": "Spotify no permite leer la reproducción",
+                      "ratelimit": "Spotify · esperando el límite de consultas",
+                      "budget": "Spotify · sincronización en espera"}.get(error, "Spotify · conexión temporalmente perdida")
+            if self.loading_track:
+                self.cancel_track_transition()
+            if error == "paused":
+                self.clock.update(self.clock.read(), False, self.clock.track)
+                self.set_view(playing=False, status=status, loggedIn=True)
+            else:
+                self.set_view(status=status)
         elif kind in ("state", "clock"):
             data = packet["data"]
             track = (data.get("track") or {}).get("id") if kind == "state" else data.get("track_id")
@@ -772,16 +1011,18 @@ class Controller(QObject):
                 t = data.get("track") or {}
                 self.raw_lyrics = copy.deepcopy(data.get("lyrics", []))
                 self.set_view(title=t.get("name", "Reproduce una canción"), artist=t.get("artist", "Spotify"),
-                              cover=t.get("cover") or "", duration=t.get("duration_ms", 0)/1000,
-                              demo=bool(data.get("demo")), loggedIn=bool(data.get("logged_in")),
+                              cover=t.get("cover") or "", duration=t.get("duration_ms", 0)/1000, guest=bool(data.get("guest")),
+                              demo=bool(data.get("demo")), loggedIn=bool(data.get("logged_in")) or (bool(data.get("guest")) and self._view["loggedIn"]),
                               lyricSource=data.get("lyrics_status", (data.get("lyrics") or [{}])[0].get("source", "")),
-                              status="DEMO · conecta Spotify" if data.get("demo") else "SPOTIFY · SINCRONIZADO" if t else "ESPERANDO SPOTIFY")
+                              status="INVITADO · AUDIO DEL SISTEMA" if data.get("guest") else "DEMO · conecta Spotify"
+                              if data.get("demo") else "SPOTIFY · SINCRONIZADO" if t else "ESPERANDO SPOTIFY")
                 if data.get("error"):
                     self.set_view(status={"premium":"Spotify requiere Premium", "reconnect":"Sesión expirada · reconecta Spotify", "ratelimit":"Spotify limita las consultas · esperando"}.get(data["error"],"Spotify no disponible"))
                 if changed:
                     self.evidence = {"genre": "unknown"}
                     self.taps = []
-                    self.enqueue(("genre", track, t.get("artist_ids", [])))
+                    if t.get("artist_ids"):
+                        self.enqueue(("genre", track, t["artist_ids"]))
                     self.line_key = None
                 if self.loaded_track != track:
                     self.loaded_track = track
@@ -798,6 +1039,8 @@ class Controller(QObject):
                 self.loading_track = False
                 self.refresh_profile()
                 self.prepare_translations()
+            elif "revision" in packet:
+                self.set_view(status="SPOTIFY · SINCRONIZADO" if playing else "SPOTIFY · EN PAUSA", loggedIn=True)
             self.set_view(playing=playing)
             self.update_threshold_status()
         elif kind == "audio":
@@ -839,7 +1082,22 @@ class Controller(QObject):
         elif kind == "translation_engine":
             self.set_view(translationEngine=packet["text"])
         elif kind == "queue":
-            self.set_view(queue=packet["text"])
+            if packet["track"] not in (self.clock.track, self.transition_target):
+                return
+            next_track = packet["next_track"] or {}
+            next_id = next_track.get("id", "")
+            if next_id != self.next_track_id:
+                self.next_track_id = next_id
+                self.next_lyrics = []
+                self.prepare_translations()
+            self.set_view(queue=next_track["name"] + " — " + next_track["artist"] if next_id else "",
+                          nextCover=next_track.get("cover") or "")
+        elif kind == "preloaded" and packet["next_id"] == self.next_track_id:
+            if self.next_lyrics != packet["lyrics"]:
+                self.next_lyrics = packet["lyrics"]
+                self.prepare_translations()
+        elif kind == "update":
+            self.set_view(**(dict(updateVersion="", updatePage="", updateDownload="", updateStatus=packet["status"]) | packet["data"]))
         elif kind == "error":
             if self.loading_track:
                 self.cancel_track_transition()
@@ -858,19 +1116,23 @@ class Controller(QObject):
         return translation_key(text, self._settings["fromLang"], self._settings["toLang"])
 
     def prepare_translations(self):
-        if self.signed_out or self.loading_track or self.state.get("demo"):
+        if (self.signed_out and not self.state.get("guest")) or self.loading_track or self.state.get("demo"):
             self.translator.submit([])
             return
         lines = self.state.get("lyrics", [])
         index = max(0, active_line(lines, self.clock.read()))
         # Prepare the entire song, starting at the audible passage after a seek.
         ordered = lines[index:] + lines[:index]
+        source, target = self._settings["fromLang"], self._settings["toLang"]
+        if source + "-" + target in MODELS:
+            next_lines = backend.split_phrases(copy.deepcopy(self.next_lyrics), 0, self._settings["phrase"])
+            ordered += next_lines
         jobs = []
         for line in ordered:
             text = line.get("text", "")
             key = self.translation_key(text)
             if text.strip() and not self.translation_cache.get(key, ("", ""))[0]:
-                jobs.append((key, text, self._settings["fromLang"], self._settings["toLang"]))
+                jobs.append((key, text, source, target))
         self.translator.submit(jobs)
 
     def update_translation(self):
@@ -899,7 +1161,7 @@ class Controller(QObject):
                 self.cancel_track_transition()
                 self.set_view(message="Spotify tarda en responder. Reintentando en segundo plano.")
             return
-        live = self._settings["source"] == "loopback" and not self.state.get("demo")
+        live = bool(self.state.get("guest")) or (self._settings["source"] == "loopback" and not self.state.get("demo"))
         active = self.clock.playing and self.windows_active and not self._settings["reducedMotion"]
         if live and active:
             self.want_audio.set()

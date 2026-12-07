@@ -7,6 +7,7 @@ ApplicationWindow {
     width: 1280; height: 850; minimumWidth: 640; minimumHeight: 420
     visible: true; color: "#08090b"
     property bool translationDisplay: false
+    readonly property bool labOnDisplay: bridge.view.labUrl.length > 0 && (!translationDisplay || bridge.settings.labSecond)
     property string displayId: translationDisplay ? "translation" : "main"
     property bool qualityReporter: false
     property real seconds: 0
@@ -44,7 +45,10 @@ ApplicationWindow {
     FontMetrics { id: measure; font.family: win.lyricFont; font.pixelSize: win.desiredSize }
     function displayText(text) { return bridge.settings.upper ? text.toUpperCase() : text }
     function toggleMode() { bridge.setSetting("mood",bridge.view.chill ? "party" : "chill") }
-    function toggleQR() { bridge.setSetting("qrEnabled",!bridge.settings.qrEnabled) }
+    function toggleQR() {
+        if (labOnDisplay) bridge.setSetting("labQrEnabled", !bridge.settings.labQrEnabled)
+        else if (!bridge.view.guest) bridge.setSetting("qrEnabled", !bridge.settings.qrEnabled)
+    }
     function contrastAt(x,y,previous) {
         if (!bridge.view.chill || egg) return eggWhite ? "#000000" : "#ffffff"
         var pX=(x-.5)*3, pY=(y-.5)*3, t=(motion ? seconds : 0)*.18
@@ -102,7 +106,12 @@ ApplicationWindow {
     Shortcut { sequence: "A"; enabled: !settingsDrawer.opened; onActivated: win.openSettings() }
     Shortcut { sequence: ","; enabled: !settingsDrawer.opened; onActivated: win.openSettings() }
     Shortcut { sequence: "Escape"; onActivated: { settingsDrawer.close(); if (win.visibility === Window.FullScreen) win.showNormal() } }
-    HoverHandler { onPointChanged: win.wake() }
+    HoverHandler {
+        onPointChanged: win.wake()
+        cursorShape: win.visibility === Window.FullScreen && bridge.settings.eventMode && !win.uiAwake
+                     && !settingsDrawer.opened ? Qt.BlankCursor : Qt.ArrowCursor
+    }
+    Image { visible: false; source: win.translationDisplay ? "" : bridge.view.nextCover; asynchronous: true }
 
     Item {
         id: television
@@ -247,9 +256,15 @@ ApplicationWindow {
             }
             Column {
                 x: parent.width * .055; y: parent.height - height - parent.height * .06
-                width: parent.width * .55; spacing: 8; opacity: win.uiAwake ? 1 : 0
-                Text { width: parent.width; text: bridge.view.queue ? "SIGUIENTE  ·  " + bridge.view.queue : ""; color: win.bottomColor; font.pixelSize: scene.height<400 ? 12 : 16; elide: Text.ElideRight }
-                Text { width: parent.width; text: bridge.view.status + (bridge.view.lyricSource ? " · " + bridge.view.lyricSource : ""); color: win.bottomColor; opacity: .8; font.pixelSize: 12; elide: Text.ElideRight }
+                width: parent.width * .55; spacing: 8
+                Text {
+                    width: parent.width; visible: win.labOnDisplay; color: win.bottomColor
+                    font.pixelSize: scene.height < 400 ? 12 : 16; elide: Text.ElideRight
+                    text: "PETICIONES · " + bridge.view.labQueue.length
+                          + (bridge.view.labQueue.length ? " · " + bridge.view.labQueue[0] : "")
+                }
+                Text { width: parent.width; visible: win.uiAwake && !win.labOnDisplay && bridge.view.queue.length > 0; text: "SIGUIENTE  ·  " + bridge.view.queue; color: win.bottomColor; font.pixelSize: scene.height<400 ? 12 : 16; elide: Text.ElideRight }
+                Text { width: parent.width; visible: win.uiAwake || bridge.view.status.indexOf("Spotify ·") === 0; text: bridge.view.status + (bridge.view.lyricSource ? " · " + bridge.view.lyricSource : ""); color: win.bottomColor; opacity: .8; font.pixelSize: 12; elide: Text.ElideRight }
             }
             Text {
                 anchors.right: parent.right; anchors.bottom: parent.bottom; anchors.margins: parent.width * .055
@@ -275,16 +290,18 @@ ApplicationWindow {
         anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 16; spacing: 8
         opacity: win.uiAwake || settingsDrawer.opened ? 1 : 0
         GlassButton { text: bridge.view.chill ? "Fluido · F" : "Fiesta · F"; onClicked: win.toggleMode() }
-        GlassButton { text: "QR"; onClicked: win.toggleQR() }
+        GlassButton { text: "QR"; visible: win.labOnDisplay || !bridge.view.guest; onClicked: win.toggleQR() }
+        GlassButton { text: "Actualización"; visible: bridge.view.updateVersion.length > 0 && !win.translationDisplay
+            onClicked: { settingsDrawer.currentTab = 5; settingsDrawer.open() } }
         GlassButton { text: "⛶"; Accessible.name: "Pantalla completa"; onClicked: win.toggleFullscreen() }
         GlassButton { text: "Ajustes"; onClicked: win.openSettings() }
     }
     Rectangle {
-        visible: bridge.settings.qrEnabled
+        visible: win.labOnDisplay ? bridge.settings.labQrEnabled : bridge.settings.qrEnabled && !bridge.view.guest
         anchors.right: parent.right; anchors.bottom: parent.bottom; anchors.margins: 24
         width: Math.min(220,win.width*.3); height: width+42; radius: 16; color: "#f8ffffff"
-        Image { x: 8; y: 8; width: parent.width-16; height: width; source: bridge.view.qrImage; smooth: false; fillMode: Image.PreserveAspectFit }
-        Text { anchors.bottom: parent.bottom; anchors.bottomMargin: 14; anchors.horizontalCenter: parent.horizontalCenter; text: "Abrir canción en Spotify"; color: "#141820"; font.pixelSize: 12 }
+        Image { x: 8; y: 8; width: parent.width-16; height: width; source: win.labOnDisplay ? bridge.view.labQr : bridge.view.qrImage; smooth: false; fillMode: Image.PreserveAspectFit }
+        Text { anchors.bottom: parent.bottom; anchors.bottomMargin: 14; anchors.horizontalCenter: parent.horizontalCenter; text: win.labOnDisplay ? "Pide una canción · LAB" : "Abrir canción en Spotify"; color: "#141820"; font.pixelSize: 12 }
         TapHandler { onTapped: win.toggleQR() }
     }
     SettingsPanel {

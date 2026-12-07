@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Dialogs
 
 Popup {
     id: panel
@@ -8,6 +9,7 @@ Popup {
     required property Item visualSource
     property bool translationDisplay: false
     property int currentTab: 0
+    property url guestFile
     width: Math.min(430, parent.width - 24)
     height: Math.min(740, parent.height - 88)
     x: parent.width - width - 16; y: 68
@@ -53,11 +55,11 @@ Popup {
         Row {
             id: tabs; width: parent.width; spacing: 5
             Repeater {
-                model: ["Letra", "Ritmo", "CRT", "Guardar"]
+                model: ["Letra", "Ritmo", "CRT", "Guardar", "Evento", "Equipo"]
                 GlassButton {
                     required property string modelData
                     required property int index
-                    width: (tabs.width - 15)/4; text: modelData
+                    width: (tabs.width - 25)/6; text: modelData; font.pixelSize: 11; leftPadding: 5; rightPadding: 5
                     onClicked: panel.currentTab = index
                     background: Rectangle {
                         radius: 10; color: panel.currentTab === index ? "#387cdcc0" : "#16ffffff"
@@ -74,7 +76,7 @@ Popup {
             ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
             Loader {
                 width: scroller.availableWidth - 8
-                sourceComponent: [lyricsPage, rhythmPage, crtPage, accountPage][panel.currentTab]
+                sourceComponent: [lyricsPage, rhythmPage, crtPage, accountPage, eventPage, setupPage][panel.currentTab]
             }
         }
         Label { id: footer; text: "Los cambios se guardan automáticamente"; color: "#93a7bd"; font.pixelSize: 11 }
@@ -84,6 +86,11 @@ Popup {
         font.letterSpacing: 1.2; topPadding: 10
     }
     component Hint: Label { width: parent.width; wrapMode: Text.Wrap; color: "#bac5d8"; font.pixelSize: 12 }
+    component Input: TextField {
+        width: parent.width; height: 40; selectByMouse: true
+        color: "white"; placeholderTextColor: "#aebdd2"; leftPadding: 12
+        background: Rectangle { radius: 10; color: "#30000000"; border.color: "#40ffffff" }
+    }
     component Toggle: Switch {
         id: toggle; width: parent.width; font.pixelSize: 13; hoverEnabled: true
         indicator: Rectangle {
@@ -265,19 +272,126 @@ Popup {
                 }
             }
             GlassButton { text: "Colores aleatorios"; onClicked: bridge.randomPalette() }
-            Heading { text: "SPOTIFY" }
-            Hint { text: bridge.view.status }
-            TextField {
-                id: clientId; width: parent.width; height: 42; placeholderText: "Client ID de Spotify"; selectByMouse: true
-                color: "white"; placeholderTextColor: "#aebdd2"; leftPadding: 12
-                background: Rectangle { radius: 10; color: "#30000000"; border.color: "#40ffffff" }
-            }
-            GlassButton { width: parent.width; text: "Conectar Spotify"; onClicked: bridge.connectSpotify(clientId.text) }
-            GlassButton { width: parent.width; text: "Desconectar Spotify"; onClicked: bridge.disconnectSpotify() }
+            Heading { text: "COPIA DE CONFIGURACIÓN" }
+            Hint { text: "Incluye ajustes, presets y calibraciones. La importación sustituye los de este equipo." }
+            GlassButton { width: parent.width; text: "Exportar configuración"; onClicked: saveConfig.open() }
+            GlassButton { width: parent.width; text: "Importar configuración"; onClicked: loadConfig.open() }
             Hint { text: bridge.view.message; visible: text.length > 0 }
-            Hint { text: "Solo la autorización se abre en el navegador. Reproduce Spotify en este PC para detectar su percusión." }
             GlassButton { width: parent.width; text: "Restablecer configuración"; onClicked: panel.confirmAction("reset", "¿Restablecer los ajustes? Se conservarán tus presets.") }
         }
+    }
+    Component {
+        id: setupPage
+        Column {
+            spacing: 10
+            Heading { text: "CONECTAR SPOTIFY" }
+            Hint { text: bridge.view.status }
+            Hint { visible: bridge.view.credentialsImported; text: "FIESTA encontró e importó una sesión anterior." }
+            Hint { visible: bridge.view.clientConfigured; text: "Ya tienes un Client ID guardado. Puedes autorizarlo de nuevo." }
+            Hint { text: "1. Abre el panel de Spotify y crea una app para FIESTA." }
+            GlassButton { width: parent.width; text: "Abrir Spotify Developer"; onClicked: bridge.spotifyDashboard() }
+            Hint { text: "2. Registra http://127.0.0.1:8888/callback como Redirect URI en esa app." }
+            GlassButton { width: parent.width; text: "Copiar dirección de redirección"; onClicked: bridge.copySpotifyCallback() }
+            Hint { text: "3. Pega el Client ID, autoriza en el navegador y reproduce una canción en Spotify." }
+            Input {
+                id: clientId; placeholderText: "Client ID de Spotify"; Accessible.name: placeholderText
+                maximumLength: 80
+            }
+            Hint {
+                visible: clientId.text.trim().length > 0 && !/^[a-fA-F0-9]{32}$/.test(clientId.text.trim())
+                text: "El Client ID tiene 32 caracteres hexadecimales."
+            }
+            GlassButton {
+                width: parent.width; text: "Autorizar Spotify"
+                enabled: /^[a-fA-F0-9]{32}$/.test(clientId.text.trim()) || (clientId.text.trim() === "" && bridge.view.clientConfigured)
+                onClicked: bridge.connectSpotify(clientId.text)
+            }
+            GlassButton { width: parent.width; text: "Desconectar Spotify"; visible: bridge.view.loggedIn; onClicked: bridge.disconnectSpotify() }
+            Hint { text: bridge.view.message; visible: text.length > 0 }
+            Heading { text: "FIESTA NATIVE · " + bridge.view.version }
+            GlassButton { width: parent.width; text: "Buscar actualización"; onClicked: bridge.checkUpdate() }
+            Hint {
+                visible: text.length > 0
+                text: bridge.view.updateVersion ? "Disponible la versión " + bridge.view.updateVersion : bridge.view.updateStatus
+            }
+            GlassButton { width: parent.width; text: "Ver cambios"; visible: bridge.view.updatePage.length > 0; onClicked: bridge.openUpdate(false) }
+            GlassButton { width: parent.width; text: "Descargar actualización"; visible: bridge.view.updateDownload.length > 0; onClicked: bridge.openUpdate(true) }
+        }
+    }
+    Component {
+        id: eventPage
+        Column {
+            spacing: 10
+            Heading { text: "MODO INVITADO" }
+            Hint { text: "Reproduce tu música en este equipo. Puedes cargar una letra LRC y sincronizarla a mano." }
+            Input { id: guestTitle; placeholderText: "Título (opcional)"; Accessible.name: placeholderText; maximumLength: 96
+                text: bridge.view.guest && bridge.view.title !== "Modo invitado" ? bridge.view.title : "" }
+            Input { id: guestArtist; placeholderText: "Artista (opcional)"; Accessible.name: placeholderText; maximumLength: 96
+                text: bridge.view.guest ? bridge.view.artist : "" }
+            Row {
+                spacing: 8
+                GlassButton { text: "Elegir LRC"; onClicked: chooseLrc.open() }
+                GlassButton { text: "Quitar LRC"; visible: panel.guestFile.toString().length > 0
+                    onClicked: panel.guestFile = "" }
+            }
+            Hint {
+                visible: text.length > 0
+                text: panel.guestFile.toString().split("/").pop() || (bridge.view.guestLrc ? "Cargado: " + bridge.view.guestLrc : "")
+            }
+            GlassButton { width: parent.width; text: bridge.view.guest ? "Aplicar pista invitada" : "Activar modo invitado";
+                onClicked: bridge.startGuest(guestTitle.text, guestArtist.text, panel.guestFile) }
+            Row {
+                visible: bridge.view.guest; spacing: 8
+                GlassButton { text: bridge.view.playing ? "Pausar visualizador" : "Empezar / continuar"
+                    onClicked: bridge.syncGuest(!bridge.view.playing, bridge.position) }
+                GlassButton { text: "Volver a Spotify"; onClicked: bridge.returnSpotify() }
+            }
+            Row {
+                visible: bridge.view.guest && bridge.view.guestLrc.length > 0; width: parent.width; spacing: 8
+                Input { id: seekSeconds; width: parent.width - seekButton.width - 8; placeholderText: "Tiempo en segundos"; Accessible.name: placeholderText
+                    validator: DoubleValidator { bottom: 0; top: 86400; decimals: 2; notation: DoubleValidator.StandardNotation; locale: "C" } }
+                GlassButton { id: seekButton; text: "Sincronizar"; enabled: seekSeconds.acceptableInput
+                    onClicked: bridge.syncGuest(true, Number(seekSeconds.text)) }
+            }
+            Heading { text: "PERRE’UTT LAB" }
+            Hint { text: "Peticiones desde móviles en la misma red Wi-Fi. Si el firewall pregunta, permite redes privadas." }
+            GlassButton { width: parent.width; text: bridge.view.labUrl ? "Cerrar LAB" : "Abrir peticiones"; onClicked: bridge.setLab(!bridge.view.labUrl) }
+            Hint { visible: bridge.view.labUrl.length > 0; text: bridge.view.labUrl + "  ·  " + bridge.view.labQueue.length + " pendientes" }
+            GlassButton { width: parent.width; visible: bridge.view.labUrl.length > 0; text: "Abrir mesa del anfitrión"; onClicked: bridge.openLabDesk() }
+            GlassButton { width: parent.width; visible: bridge.view.labUrl.length > 0; text: "Copiar PIN de la mesa"; onClicked: bridge.copyLabPin() }
+            Toggle { visible: bridge.view.labUrl.length > 0; text: "Mostrar QR de peticiones"; checked: bridge.settings.labQrEnabled; onToggled: bridge.setSetting("labQrEnabled", checked) }
+            Toggle { visible: bridge.view.labUrl.length > 0; text: "Mostrar LAB en la segunda pantalla"; checked: bridge.settings.labSecond; onToggled: bridge.setSetting("labSecond", checked) }
+            Heading { text: "MODO EVENTO" }
+            Toggle { text: "Pantalla completa y sin suspensión"; checked: bridge.settings.eventMode; onToggled: bridge.setSetting("eventMode",checked) }
+            SettingChoice { label: "Pantalla de FIESTA"; settingKey: "eventScreen"
+                labels: bridge.view.screens.map(screen => screen.label); values: bridge.view.screens.map(screen => screen.id) }
+            Toggle { text: "Reiniciar FIESTA si se cierra con error"; checked: bridge.settings.eventWatchdog; onToggled: bridge.setSetting("eventWatchdog",checked) }
+            Hint { text: "La recuperación se activa la próxima vez que abras FIESTA con modo evento." }
+            Toggle { visible: bridge.view.windowsHost; text: "Abrir FIESTA al iniciar Windows"; checked: bridge.view.autostart; onToggled: bridge.setAutostart(checked) }
+            GlassButton { width: parent.width; visible: bridge.view.windowsHost; text: "Abrir ajustes de notificaciones"; onClicked: bridge.openFocusSettings() }
+            Hint { text: bridge.view.eventStatus; visible: text.length > 0 }
+            Hint { text: bridge.view.message; visible: text.length > 0 }
+        }
+    }
+    FileDialog {
+        id: chooseLrc
+        title: "Elegir letra sincronizada"
+        nameFilters: ["Letras sincronizadas (*.lrc)", "Todos los archivos (*)"]
+        onAccepted: panel.guestFile = selectedFile
+    }
+    FileDialog {
+        id: saveConfig
+        title: "Exportar configuración de FIESTA"
+        fileMode: FileDialog.SaveFile
+        defaultSuffix: "json"
+        nameFilters: ["Configuración (*.json)"]
+        onAccepted: bridge.exportSettings(selectedFile)
+    }
+    FileDialog {
+        id: loadConfig
+        title: "Importar configuración de FIESTA"
+        nameFilters: ["Configuración (*.json)"]
+        onAccepted: bridge.importSettings(selectedFile)
     }
     ColorPicker {
         id: colorPicker

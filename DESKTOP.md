@@ -7,15 +7,15 @@ Metal y BlackHole 2ch, y Linux OpenGL y el monitor PulseAudio/PipeWire.
 
 ## Instalador EXE
 
-Ejecuta [FIESTA-Native-Setup-2.5.0.exe](releases/FIESTA-Native-Setup-2.5.0.exe).
+Descarga el instalador Windows de [Releases](https://github.com/samumorantes/PERREUTT-VISUALIZER/releases).
 Instala para tu usuario en `%LOCALAPPDATA%/Programs/FIESTA-Native`, permite
 elegir carpeta, crea accesos directos y registra la desinstalación en Windows.
 No requiere permisos de administrador. Las actualizaciones usan la misma
 identidad y carpeta; los ajustes y la sesión en `%LOCALAPPDATA%/FIESTA-Native`
 se conservan incluso al desinstalar. No incluye credenciales del desarrollador.
-El instalador no está firmado con un certificado de editor; Windows puede
-mostrar una advertencia de editor desconocido. Se incluye un SHA-256 para
-comprobar la integridad, que no sustituye la firma de un editor.
+Un paquete compilado sin certificado de editor puede mostrar una advertencia
+de Windows. El SHA-256 permite comprobar la integridad del archivo.
+[Firma de paquetes](docs/SIGNING.md).
 
 Para reconstruir: instala Inno Setup 6 desde https://jrsoftware.org y ejecuta
 `powershell -ExecutionPolicy Bypass -File build_installer.ps1` después de preparar
@@ -64,7 +64,7 @@ trabajan fuera del hilo de la interfaz. No incluye Electron, Chromium ni WebView
 - F11 alterna pantalla completa; Esc sale. Ajustes permite cambiar lente,
   tipografía, intensidad, resolución, fondos y movimiento reducido.
   El panel de cristal desenfoca la escena con un shader nativo y organiza los
-  controles en Letra, Ritmo, CRT y Guardar. La captura del fondo solo se actualiza
+  controles en Letra, Ritmo, CRT, Guardar, Evento y Equipo. La captura del fondo solo se actualiza
   mientras el panel está abierto. La lente conserva los límites de la escena,
   evitando repetir o estirar píxeles del borde incluso a curvatura 100.
 - Doble pantalla abre otra ventana **nativa**, colocada en otro monitor si existe.
@@ -96,7 +96,44 @@ trabajan fuera del hilo de la interfaz. No incluye Electron, Chromium ni WebView
   que sigue a `/track/`, antes de `?`. Cambia de canción y vuelve al remix para
   que FIESTA lea el archivo. Un LRC válido para ese ID tiene prioridad sobre
   los catálogos. Puedes añadir `[offset:+250]` para retrasar la letra 250 ms.
+- **Mantener la escena durante un corte.** Las letras sincronizadas ya
+  encontradas se guardan en `lyrics.sqlite3`. FIESTA prepara la portada, la
+  letra, el ritmo y, para los idiomas locales compatibles, la traducción de
+  la siguiente canción de la cola de Spotify. Durante un fallo de conexión
+  mantiene la última pista en pantalla e indica cuándo está reintentando.
+  Spotify debe estar disponible para identificar la pista al arrancar.
 - Minimizar todas las ventanas detiene su animación y libera la captura de audio.
+
+## Evento
+
+- **Invitado.** Reproduce música en cualquier reproductor del equipo. En
+  **Evento**, puedes escribir título y artista y elegir un LRC UTF-8. Con
+  letra cargada, pulsa **Empezar / continuar** al iniciar la pista o escribe
+  el tiempo de tu reproductor en segundos y pulsa **Sincronizar**. La pausa
+  del visualizador y el reloj LRC se controlan desde FIESTA.
+- **Peticiones.** Pulsa **Abrir peticiones** para mostrar el QR y la primera
+  petición en la tele. Los móviles usan la misma Wi-Fi. Abre la mesa del
+  anfitrión y pega el PIN copiado desde FIESTA. Puedes mostrar LAB también
+  en la ventana de traducción. [PERRE’UTT LAB](perreutt_lab/README.md).
+- **Pantalla completa y suspensión.** Activa **Modo evento** y elige una
+  pantalla. El cursor se oculta tras cinco segundos de inactividad en
+  pantalla completa. Esc sale de pantalla completa. La suspensión automática
+  se bloquea mientras el sistema lo permita y el modo siga activo.
+- **Recuperación.** Activa el reinicio automático y vuelve a abrir FIESTA para
+  arrancar el supervisor. En Windows puedes abrir FIESTA automáticamente al
+  iniciar sesión y abrir el panel del sistema para silenciar avisos.
+
+## Equipo y configuración
+
+En **Equipo** puedes crear tu app de Spotify, copiar el Redirect URI, validar
+el Client ID y autorizarla. Reproduce una canción para confirmar la conexión.
+Si el puerto 8888 está ocupado, cierra la otra app que lo utiliza y reintenta.
+Al abrir FIESTA se consulta GitHub y **Equipo** muestra la versión instalada,
+las notas y el enlace al paquete cuando hay una actualización.
+
+En **Guardar**, exporta la configuración a JSON para llevar tus ajustes,
+presets y calibraciones a otro equipo. La importación sustituye esos datos.
+La copia contiene solo configuración de FIESTA.
 - Al cambiar de canción, la escena anterior se conserva hasta quedar cubierta.
   La portada se precarga y el contenido nuevo se dibuja detrás de la transición
   en ambas ventanas antes de abrirla. No aparece «Cargando canción…». Los modos
@@ -109,7 +146,7 @@ trabajan fuera del hilo de la interfaz. No incluye Electron, Chromium ni WebView
 Los ajustes y credenciales se guardan en `%LOCALAPPDATA%/FIESTA-Native`.
 Al ejecutar desde el checkout o su `dist/FIESTA`, se copian las credenciales
 existentes una sola vez, si faltan. **No se incluyen en el ejecutable**.
-En otro PC, introduce el Client ID en Ajustes → Conectar Spotify. Registra
+En otro PC, introduce el Client ID en Ajustes → Equipo. Registra
 `http://127.0.0.1:8888/callback` en Spotify. Solo la autorización abre el navegador;
 después vuelve a la aplicación. Si el servidor web anterior ocupa 8888, ciérralo
 antes de reconectar. No hace falta cerrarlo para usar una sesión ya importada.

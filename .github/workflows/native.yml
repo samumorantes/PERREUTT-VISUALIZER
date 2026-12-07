@@ -36,6 +36,43 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libegl1 libopengl0 libxcb-cursor0 libxkbcommon-x11-0 libxcb-icccm4 libxcb-keysyms1 libxcb-image0 libxcb-render-util0 libxcb-shape0 libxcb-xfixes0 libxcb-randr0 libxcb-sync1 libxcb-xinerama0 libpulse0 xvfb xauth
       - run: python -m pip install -r requirements-desktop.txt
+      - name: Check release tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: python -c "import os; from desktop.version import VERSION; assert os.environ['GITHUB_REF_NAME'] == 'v' + VERSION"
+      - name: Configure Developer ID and Apple notarization
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          MAC_SIGN_IDENTITY: ${{ vars.FIESTA_MAC_SIGN_IDENTITY }}
+          MAC_CERTIFICATE: ${{ secrets.FIESTA_MAC_P12_BASE64 }}
+          MAC_CERTIFICATE_PASSWORD: ${{ secrets.FIESTA_MAC_P12_PASSWORD }}
+          NOTARY_APPLE_ID: ${{ secrets.FIESTA_NOTARY_APPLE_ID }}
+          NOTARY_PASSWORD: ${{ secrets.FIESTA_NOTARY_PASSWORD }}
+          NOTARY_TEAM: ${{ vars.FIESTA_NOTARY_TEAM }}
+        run: |
+          if [[ -z "$MAC_SIGN_IDENTITY$MAC_CERTIFICATE$MAC_CERTIFICATE_PASSWORD$NOTARY_APPLE_ID$NOTARY_PASSWORD$NOTARY_TEAM" ]]; then
+            echo 'Building with the default ad hoc signature and without notarization.'
+            exit 0
+          fi
+          : "${MAC_SIGN_IDENTITY:?}" "${MAC_CERTIFICATE:?}" "${MAC_CERTIFICATE_PASSWORD:?}" "${NOTARY_APPLE_ID:?}" "${NOTARY_PASSWORD:?}" "${NOTARY_TEAM:?}"
+          dir="$(mktemp -d "$RUNNER_TEMP/fiesta-sign.XXXXXX")"
+          p12="$dir/certificate.p12"
+          keychain="$dir/fiesta.keychain-db"
+          password="$(openssl rand -hex 24)"
+          trap 'rm -f -- "$p12"' EXIT
+          printf '%s' "$MAC_CERTIFICATE" | base64 --decode > "$p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$p12" -P "$MAC_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
+          security set-key-partition-list -S apple-tool:,apple: -k "$password" "$keychain"
+          security list-keychains -d user -s "$keychain"
+          xcrun notarytool store-credentials fiesta-ci --keychain "$keychain" --apple-id "$NOTARY_APPLE_ID" --password "$NOTARY_PASSWORD" --team-id "$NOTARY_TEAM"
+          {
+            echo "FIESTA_MAC_SIGN_IDENTITY=$MAC_SIGN_IDENTITY"
+            echo "FIESTA_MAC_SIGN_KEYCHAIN=$keychain"
+            echo 'FIESTA_MAC_NOTARY_PROFILE=fiesta-ci'
+          } >> "$GITHUB_ENV"
       - name: Platform and existing native logic tests
         run: python -m unittest discover -s tests
       - name: Build native application
@@ -55,10 +92,28 @@ jobs:
       - name: Package Windows installer
         if: runner.os == 'Windows'
         shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.FIESTA_WINDOWS_PFX_BASE64 }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.FIESTA_WINDOWS_PFX_PASSWORD }}
         run: |
-          ./build_installer.ps1 -SkipBuild -Version 2.6.1 -Compiler 'C:/Program Files (x86)/Inno Setup 6/ISCC.exe'
+          $version = python -c 'from desktop.version import VERSION; print(VERSION)'
+          $pfx = Join-Path $env:RUNNER_TEMP 'fiesta-signing.pfx'
+          $certificate = $null
+          try {
+            if ($env:WINDOWS_CERTIFICATE -or $env:WINDOWS_CERTIFICATE_PASSWORD) {
+              if (-not $env:WINDOWS_CERTIFICATE -or -not $env:WINDOWS_CERTIFICATE_PASSWORD) { throw 'Configura los dos secretos de firma de Windows.' }
+              [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
+              $password = ConvertTo-SecureString $env:WINDOWS_CERTIFICATE_PASSWORD -AsPlainText -Force
+              $certificate = Import-PfxCertificate -FilePath $pfx -Password $password -CertStoreLocation Cert:\CurrentUser\My
+              $env:FIESTA_WINDOWS_CERT_SHA1 = $certificate.Thumbprint
+            }
+            ./build_installer.ps1 -SkipBuild -Version $version -Compiler 'C:/Program Files (x86)/Inno Setup 6/ISCC.exe'
+          } finally {
+            if (Test-Path -LiteralPath $pfx) { Remove-Item -LiteralPath $pfx -Force }
+            if ($certificate) { Remove-Item -LiteralPath "Cert:\CurrentUser\My\$($certificate.Thumbprint)" -ErrorAction SilentlyContinue }
+          }
           New-Item -ItemType Directory -Force dist/packages
-          Copy-Item releases/FIESTA-Native-Setup-2.6.1.exe* dist/packages/
+          Copy-Item "releases/FIESTA-Native-Setup-$version.exe*" dist/packages/
           $setup = Get-ChildItem dist/packages -Filter 'FIESTA-Native-Setup-*.exe' | Select-Object -First 1
           if (-not $setup) { throw 'Falta el instalador en dist/packages.' }
           $digest = (Get-FileHash -LiteralPath $setup.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -80,11 +135,14 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           pattern: native-*
           path: artifacts
           merge-multiple: true
+      - name: Verify release assets
+        run: python3 scripts/check_release.py artifacts/dist/packages --complete
       - uses: softprops/action-gh-release@v2
         with:
           name: "Update ${{ github.ref_name }}"
@@ -92,3 +150,33 @@ jobs:
           fail_on_unmatched_files: true
           files: |
             artifacts/dist/packages/*
+      - name: Verify published assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          folder="$RUNNER_TEMP/published"
+          mkdir -p "$folder"
+          gh release download "$GITHUB_REF_NAME" --dir "$folder"
+          for checksum in "$folder"/*.sha256; do
+            if ! (cd "$folder" && sha256sum -c "$(basename "$checksum")"); then
+              name=$(awk '{print $2}' "$checksum" | sed 's/^\*//')
+              id=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$GITHUB_REF_NAME" \
+                --jq "[.assets[] | select(.name==\"$name\")][0].id // empty")
+              if [ -n "$id" ]; then gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$id"; fi
+              exit 1
+            fi
+          done
+          python3 scripts/check_release.py "$folder" --complete
+      - name: Retire the truncated 2.6.1 installer
+        if: github.ref_name == 'v2.7.0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          id=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/v2.6.1" \
+            --jq '[.assets[] | select(.name=="FIESTA-Native-Setup-2.6.1.exe")][0].id // empty')
+          if [ -n "$id" ]; then
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$id"
+            echo "Retirado el instalador 2.6.1 truncado ($id)."
+          fi

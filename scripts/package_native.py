@@ -1,5 +1,7 @@
 """Create portable Linux archive or macOS disk image from a local native build."""
 import hashlib
+import json
+import os
 import platform
 from pathlib import Path
 import shutil
@@ -8,7 +10,8 @@ import sys
 import tarfile
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = '2.6.1'
+sys.path.insert(0, str(ROOT))
+from desktop.version import VERSION
 
 
 def main():
@@ -29,6 +32,12 @@ def main():
     name = f'FIESTA-Native-{VERSION}-{system}-{platform.machine()}'
     if system == 'darwin':
         import tempfile
+        identity = os.environ.get('FIESTA_MAC_SIGN_IDENTITY')
+        profile = os.environ.get('FIESTA_MAC_NOTARY_PROFILE')
+        if bool(identity) != bool(profile):
+            raise RuntimeError('Configure both FIESTA_MAC_SIGN_IDENTITY and FIESTA_MAC_NOTARY_PROFILE')
+        if identity:
+            subprocess.run(['codesign', '--verify', '--deep', '--strict', str(source)], check=True)
         artifact = output / (name + '.dmg')
         with tempfile.TemporaryDirectory(prefix='fiesta-dmg-') as tmp:
             staging = Path(tmp)
@@ -36,6 +45,18 @@ def main():
             (staging / 'Applications').symlink_to('/Applications')
             subprocess.run(['hdiutil', 'create', '-volname', 'FIESTA Native', '-srcfolder',
                             str(staging), '-ov', '-format', 'UDZO', str(artifact)], check=True)
+        if identity:
+            subprocess.run(['codesign', '--sign', identity, '--timestamp', str(artifact)], check=True)
+            command = ['xcrun', 'notarytool', 'submit', str(artifact), '--keychain-profile', profile,
+                       '--wait', '--output-format', 'json']
+            keychain = os.environ.get('FIESTA_MAC_SIGN_KEYCHAIN')
+            if keychain:
+                command.extend(['--keychain', keychain])
+            receipt = json.loads(subprocess.check_output(command, text=True))
+            if receipt.get('status') != 'Accepted':
+                raise RuntimeError(f"Apple notarization: {receipt.get('status')} ({receipt.get('id')})")
+            for operation in ('staple', 'validate'):
+                subprocess.run(['xcrun', 'stapler', operation, str(artifact)], check=True)
     else:
         shutil.copy2(ROOT / 'installer/install-linux.sh', source / 'install-linux.sh')
         (source / 'install-linux.sh').chmod(0o755)
@@ -45,8 +66,9 @@ def main():
         artifact = output / (name + '.tar.gz')
         with tarfile.open(artifact, 'w:gz') as archive:
             archive.add(source, arcname='FIESTA')
-    artifact.with_suffix(artifact.suffix + '.sha256').write_text(
-        hashlib.sha256(artifact.read_bytes()).hexdigest() + '  ' + artifact.name + '\n')
+    with artifact.open('rb') as stream:
+        digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+    artifact.with_suffix(artifact.suffix + '.sha256').write_text(digest + '  ' + artifact.name + '\n')
     print(artifact)
 
 

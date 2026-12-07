@@ -1,5 +1,23 @@
 # FIESTA — changelog
 
+## 2.7.0
+
+- **Corrección de arranque:** la aplicación ya no se cierra al iniciar por el
+  bloqueo de instancia única; un cierre forzado no deja el bloqueo pegado.
+  El instalador 2.6.1 de la release anterior quedó truncado y se retira del
+  repositorio; descarga 2.7.0.
+- **Evento:** modo invitado con audio del sistema y LRC local, pantalla completa
+  por monitor, pausa de suspensión y recuperación tras un fallo. Inicio
+  automático y ajustes de notificaciones desde Windows.
+- **LAB integrado:** QR y cola en la tele, coincidencia por título y artista,
+  votos y búsqueda opcional de catálogo. La mesa se desbloquea con PIN.
+- **Spotify:** caché persistente de letras, precarga de la siguiente pista y
+  continuidad de la escena durante fallos transitorios.
+- **Equipo:** conexión guiada a Spotify y aviso de actualización. Copia
+  completa de ajustes, presets y calibraciones desde Guardar.
+- **Paquetes:** soporte de firma Authenticode y Developer ID con notarización
+  cuando se configuran las credenciales de publicación.
+
 ## 2.6.1 — 2026-12-06
 - **Paleta del fluido:** en Ajustes → Guardar, tocar una muestra abre un
   selector con cuadro de saturación/brillo, barra de tono, muestras rápidas y

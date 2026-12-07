@@ -1,10 +1,14 @@
 # Native onedir build: replaceable Qt shared libraries, no Chromium/WebEngine.
 from pathlib import Path
 from importlib.metadata import distribution
+import os
 import sys
 from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs
 
 root = Path(SPECPATH)
+sys.path.insert(0, str(root))
+from desktop.version import VERSION
+sign_identity = os.environ.get('FIESTA_MAC_SIGN_IDENTITY') or None
 datas = [(str(root / 'desktop' / '*.qml'), 'desktop'),
          (str(root / 'desktop' / 'translation_models.json'), 'desktop'),
          (str(root / 'desktop' / '*.ttf'), 'desktop'),
@@ -17,6 +21,7 @@ datas = [(str(root / 'desktop' / '*.qml'), 'desktop'),
          (str(root / 'DESKTOP.md'), '.'),
          (str(root / 'docs' / 'PLATFORMS.md'), 'docs'),
          (str(root / 'docs' / 'LOCAL_TRANSLATION.md'), 'docs'),
+         (str(root / 'perreutt_lab' / 'web'), 'perreutt_lab/web'),
          (str(root / 'desktop' / 'FEATURE_PARITY.md'), 'desktop')]
 if sys.platform != 'win32':
     # SoundCard loads CFFI declarations from header files at runtime.
@@ -50,6 +55,7 @@ def needed(entry):
         if module not in {'Core', 'Gui', 'Network', 'Concurrent', 'Qml', 'QmlCore', 'QmlMeta',
                           'QmlModels', 'QmlNetwork', 'QmlWorkerScript', 'QmlLocalStorage', 'QmlXmlListModel',
                           'Quick', 'QuickControls2', 'QuickControls2Basic', 'QuickControls2BasicStyleImpl',
+                          'QuickDialogs2', 'QuickDialogs2QuickImpl', 'QuickDialogs2Utils', 'LabsFolderListModel',
                           'QuickControls2Impl', 'QuickTemplates2', 'QuickLayouts', 'OpenGL',
                           'OpenGLWidgets', 'Widgets', 'Svg', 'Pdf', 'Sql', 'ShaderTools'}:
             return False
@@ -60,7 +66,7 @@ def needed(entry):
     prefix = 'PySide6/Qt/qml/' if name.startswith('PySide6/Qt/qml/') else 'PySide6/qml/'
     if name.startswith(prefix):
         rel = name[len(prefix):]
-        if not rel.startswith(('QtQuick/', 'QtQml/')):
+        if not rel.startswith(('QtQuick/', 'QtQml/', 'Qt/labs/folderlistmodel/')):
             return False
         if rel.startswith('QtQuick/Controls/'):
             sub = rel[len('QtQuick/Controls/'):].split('/')[0]
@@ -68,7 +74,7 @@ def needed(entry):
                 return False
         if rel.startswith('QtQuick/'):
             sub = rel[len('QtQuick/'):].split('/')[0]
-            if '/' in rel[len('QtQuick/'):] and sub not in ('Controls', 'Templates', 'Window', 'Layouts'):
+            if '/' in rel[len('QtQuick/'):] and sub not in ('Controls', 'Templates', 'Window', 'Layouts', 'Dialogs'):
                 return False
     return True
 a.datas = [entry for entry in a.datas if needed(entry)]
@@ -76,11 +82,12 @@ a.binaries = [entry for entry in a.binaries if needed(entry)]
 pyz = PYZ(a.pure)
 exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name='FIESTA', debug=False,
           bootloader_ignore_signals=False, strip=False, upx=False, console=False,
+          codesign_identity=sign_identity,
           icon=str(root / ('desktop/fiesta.icns' if sys.platform == 'darwin' else 'fiesta.ico')))
 coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name='FIESTA')
 if sys.platform == 'darwin':
     app = BUNDLE(coll, name='FIESTA.app', icon=str(root / 'desktop/fiesta.icns'),
-                 bundle_identifier='org.perreutt.fiesta', version='2.6.1',
+                 bundle_identifier='org.perreutt.fiesta', version=VERSION,
                  info_plist={'NSHighResolutionCapable': True,
                              'NSMicrophoneUsageDescription': 'FIESTA analiza la salida virtual BlackHole para sincronizar los efectos. No selecciona el micrófono físico.',
                              'LSApplicationCategoryType': 'public.app-category.music'})

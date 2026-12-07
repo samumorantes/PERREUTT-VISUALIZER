@@ -20,15 +20,16 @@ virtuales tampoco representan el rendimiento de una GPU real.
 
 Windows 10/11 x64. Instala el EXE por usuario, sin administrador.
 Direct3D 11 dibuja las escenas; WASAPI analiza la salida predeterminada.
-El instalador no está firmado. Conserva datos al actualizar o desinstalar.
+El instalador conserva datos al actualizar o desinstalar.
+La firma de editor requiere un certificado. [Configuración de firma](SIGNING.md).
 Consulta [la guía de uso](../DESKTOP.md).
 
 ## macOS
 
 macOS 13 o posterior. Descarga **arm64** para Apple Silicon o **x86_64** para
 Intel. Abre el DMG y arrastra **FIESTA.app** a **Aplicaciones**. Usa Metal.
-Los builds tienen firma ad hoc de empaquetado, pero no firma Developer ID ni
-notarización: macOS puede bloquearlos. Solo si confías en su procedencia, usa
+Los builds generados sin credenciales de Apple tienen firma ad hoc y macOS
+puede bloquearlos. Solo si confías en su procedencia, usa
 **Abrir igualmente** en Privacidad y seguridad. No desactives Gatekeeper.
 
 ### Audio sin micrófono
@@ -107,7 +108,7 @@ python scripts/package_native.py
 
 En Linux sin pantalla, el check necesita `xvfb-run -a` y Mesa. En macOS necesita
 una sesión gráfica. En Windows usa `build_desktop.ps1` y
-`build_installer.ps1 -SkipBuild -Version 2.6.1` (Inno Setup 6).
+`build_installer.ps1 -SkipBuild` (Inno Setup 6).
 
 Los paquetes Unix van a `dist/packages`. PyInstaller no permite compilar macOS
 desde Windows: cada paquete se genera en su propio OS. Qt se distribuye

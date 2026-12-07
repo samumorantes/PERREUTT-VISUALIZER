@@ -104,6 +104,8 @@ h2 {
 }
 
 .ask { display: grid; gap: 14px; padding: 20px; }
+[hidden] { display: none !important; }
+#results { flex-wrap: wrap; }
 .field { display: grid; gap: 7px; }
 .field > span {
   font-family: var(--arcade); font-size: 10px; letter-spacing: .16em;

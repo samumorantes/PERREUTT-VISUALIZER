@@ -126,7 +126,7 @@ def _remember_lyrics(tid, lines):
 _opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
-def request(url, headers=None, method="GET", form=None, timeout=8):
+def request(url, headers=None, method="GET", form=None, timeout=8, *, response_headers=None):
     h = {"User-Agent": UA, "Accept": "application/json"}
     h.update(headers or {})
     data = None
@@ -142,6 +142,8 @@ def request(url, headers=None, method="GET", form=None, timeout=8):
             except Exception:
                 return r.status, raw
     except urllib.error.HTTPError as e:
+        if response_headers is not None:
+            response_headers.update(e.headers)
         try:
             raw = e.read()
         except Exception:
@@ -219,18 +221,18 @@ def save_tokens(t):
             _tokens_cache["mtime"] = 0.0
 
 
-def access_token():
+def access_token(*, rejected=None):
     """Devuelve un access token válido, refrescándolo si hace falta."""
     t = load_tokens()
     if not t:
         return None
-    if t.get("expires_at", 0) > time.time() + 60:
+    if t.get("expires_at", 0) > time.time() + 60 and t.get("access_token") != rejected:
         return t.get("access_token")
     with _refresh_lock:                      # un solo refresh aunque haya varios hilos
         t = load_tokens()                    # otro hilo puede haberlo refrescado ya
         if not t:
             return None
-        if t.get("expires_at", 0) > time.time() + 60:
+        if t.get("expires_at", 0) > time.time() + 60 and t.get("access_token") != rejected:
             return t.get("access_token")
         st, data = token_exchange({
             "grant_type": "refresh_token",
@@ -268,7 +270,7 @@ def api_allow(n=1):
         return True
 
 
-def fetch_player(token):
+def fetch_player(token, *, native=False):
     """Estado actual del reproductor: {is_playing, progress_ms, item}.
     Con presupuesto agotado devuelve {} (sin llamar) para no gastar cuota."""
     h = {"Authorization": "Bearer " + token}
@@ -276,21 +278,23 @@ def fetch_player(token):
         return {}
 
     started = time.monotonic()
-    st, data = request("https://api.spotify.com/v1/me/player/currently-playing", headers=h)
+    headers = {}
+    options = {"timeout": 4, "response_headers": headers} if native else {}
+    st, data = request("https://api.spotify.com/v1/me/player/currently-playing", headers=h, **options)
     if st == 204:  # nada sonando -> probar /player (pausado sin pista activa)
         started = time.monotonic()
-        st, data = request("https://api.spotify.com/v1/me/player", headers=h)
+        st, data = request("https://api.spotify.com/v1/me/player", headers=h, **options)
         if st == 200 and data:
             data = {"item": data.get("item"), "progress_ms": data.get("progress_ms"),
                     "is_playing": bool(data.get("is_playing"))}
         else:
             data = None
-    elif st in (401, 429):
-        token2 = access_token()
+    elif st == 401 or (st == 429 and not native):
+        token2 = access_token(rejected=token) if native else access_token()
         if token2:
             h = {"Authorization": "Bearer " + token2}
             started = time.monotonic()
-            st, data = request("https://api.spotify.com/v1/me/player/currently-playing", headers=h)
+            st, data = request("https://api.spotify.com/v1/me/player/currently-playing", headers=h, **options)
             if st == 204:
                 st, data = 200, None
 
@@ -299,7 +303,12 @@ def fetch_player(token):
     if st == 401:
         return {"error": "reconnect"}
     if st == 429:
+        if native:
+            retry = next((value for key, value in headers.items() if key.lower() == "retry-after"), "")
+            return {"error": "ratelimit", "retry_after": int(retry) if retry.isdecimal() and len(retry) < 10 else 30}
         return {"error": "ratelimit"}
+    if native and (st not in (200, 204) or (data is not None and not isinstance(data, dict))):
+        return {"error": "offline"}
     if not data or not data.get("item"):
         return {"is_playing": False, "progress_ms": 0, "item": None}
     return {"is_playing": bool(data.get("is_playing")),
@@ -979,6 +988,10 @@ def _local_candidate(track_id):
         return None
     if len(text) > 256_000:
         return None
+    return Candidate("LRC local", "local", parse_local_lrc(text))
+
+
+def parse_local_lrc(text):
     lines = parse_lrc(text)
     offset = re.search(r"\[offset:\s*([+-]?\d{1,7})\s*\]", text, re.IGNORECASE)
     if offset:
@@ -988,10 +1001,10 @@ def _local_candidate(track_id):
                 for key in ("t", "end"):
                     if key in item:
                         item[key] = round(max(0, item[key] + seconds), 3)
-    return Candidate("LRC local", "local", lines)
+    return lines
 
 
-def fetch_native_lyrics(track, token):
+def fetch_native_lyrics(track, token, *, disk_cache=None):
     tid = track["id"]
     duration = track["duration_ms"] / 1000
     local = _local_candidate(tid)
@@ -1000,6 +1013,10 @@ def fetch_native_lyrics(track, token):
     cached = _native_lyrics_cache.get(tid)
     if cached and time.monotonic() < cached[0]:
         return cached[1]
+    saved = disk_cache.read(tid, duration) if disk_cache and tid else None
+    if saved:
+        _bounded_cache_set(_native_lyrics_cache, tid, (time.monotonic() + 6 * 3600, saved), max_size=300)
+        return saved
     jobs = []
     if SPICY_KEY:
         jobs.append(lambda: _catalog_candidate("Spicy Lyrics", "spicy", fetch_lyrics_spicy(track, SPICY_KEY, timeout=2.5)))
@@ -1025,6 +1042,8 @@ def fetch_native_lyrics(track, token):
         # Retry outages and misses sooner than a confirmed catalog result.
         ttl = 6 * 3600 if result[0] else 60
         _bounded_cache_set(_native_lyrics_cache, tid, (time.monotonic() + ttl, result), max_size=300)
+        if disk_cache and result[0]:
+            disk_cache.write(tid, *result)
     return result
 
 

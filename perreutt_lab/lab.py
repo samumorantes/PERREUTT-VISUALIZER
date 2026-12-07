@@ -9,6 +9,8 @@ so a restart in the middle of the night does not lose the requests.
 """
 import argparse
 import base64
+from collections import deque
+import hashlib
 import io
 import json
 import os
@@ -18,6 +20,9 @@ import socket
 import sys
 import threading
 import time
+import unicodedata
+import urllib.parse
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -29,7 +34,19 @@ HISTORY = 10        # played requests kept visible for the host
 
 
 def tidy(text, length):
-    return re.sub(r"\s+", " ", str(text or "")).strip()[:length]
+    return re.sub(r"\s+", " ", text).strip()[:length].encode("utf-8", "ignore").decode() if isinstance(text, str) else ""
+
+
+def song_artist(song, artist):
+    if artist:
+        return song, artist
+    fields = re.split(r"\s+[—–-]\s+", song, maxsplit=1)
+    return tuple(fields) if len(fields) == 2 else (song, "")
+
+
+def normalized(text):
+    stripped = unicodedata.normalize("NFKD", text.casefold())
+    return " ".join(re.findall(r"[^\W_]+", "".join(c for c in stripped if not unicodedata.combining(c))))
 
 
 class Queue:
@@ -37,84 +54,140 @@ class Queue:
         self.path, self.limit, self.now = Path(path), limit, now
         self.lock = threading.Lock()
         self.items, self.next_id = [], 1
+        self.vote_key = secrets.token_hex(16)
         self._load()
 
     def _load(self):
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
-            self.items = [i for i in data.get("items", []) if i.get("id") and i.get("song")]
+            self.items = [i for i in data.get("items", []) if isinstance(i, dict) and type(i.get("id")) is int
+                          and isinstance(i.get("song"), str) and type(i.get("played")) is bool]
             self.next_id = max([i["id"] for i in self.items] or [0]) + 1
+            key = data.get("voteKey")
+            if isinstance(key, str) and re.fullmatch(r"[a-f0-9]{32}", key):
+                self.vote_key = key
         except (OSError, ValueError, AttributeError, TypeError):
             self.items, self.next_id = [], 1
 
-    def _save(self):
+    def _save(self, items):
         self.path.parent.mkdir(parents=True, exist_ok=True)
         temp = self.path.with_suffix(".tmp")
-        temp.write_text(json.dumps({"items": self.items}, ensure_ascii=False), encoding="utf-8")
+        temp.write_text(json.dumps({"items": items, "voteKey": self.vote_key}, ensure_ascii=False), encoding="utf-8")
         temp.replace(self.path)   # atomic: a crash never leaves half a queue
+        self.items = items
 
-    def add(self, name, song):
+    def add(self, name, song, artist=""):
         name, song = tidy(name, 24), tidy(song, 96)
+        artist = tidy(artist, 96)
+        song, artist = song_artist(song, artist)
         if not song:
             return None, "Escribe qué canción quieres."
         with self.lock:
             pending = [i for i in self.items if not i["played"]]
             for item in pending:
-                if item["song"].casefold() == song.casefold():
+                previous = song_artist(item["song"], item.get("artist", ""))
+                if tuple(map(normalized, previous)) == (normalized(song), normalized(artist)):
                     return item, "Ya está pedida: la mesa la tiene."
             if len(pending) >= self.limit:
                 return None, "La mesa está llena. Pídela dentro de un rato."
             item = {"id": self.next_id, "name": name or "Anónimo", "song": song,
-                    "at": self.now(), "played": False}
+                    "artist": artist, "at": self.now(), "played": False}
+            old_played = [i for i in self.items if i["played"]][-(500-self.limit):]
+            keep = {i["id"] for i in old_played + pending}
+            self._save([i for i in self.items if i["id"] in keep] + [item])
             self.next_id += 1
-            self.items.append(item)
-            self.items = self.items[-500:]
-            self._save()
         return item, "Pedida. La mesa la ve al instante."
 
     def set_played(self, item_id, played=True):
         with self.lock:
-            for item in self.items:
+            for index, item in enumerate(self.items):
                 if item["id"] == item_id and item["played"] != played:
-                    item["played"] = played
-                    self._save()
-                    return item
+                    if not played and sum(not row["played"] for row in self.items) >= self.limit:
+                        return None
+                    updated = dict(item, played=played)
+                    self._save(self.items[:index] + [updated] + self.items[index+1:])
+                    return updated
         return None
+
+    def mark_track(self, track):
+        title = normalized(track.get("name", ""))
+        artists = {normalized(track.get(key, "")) for key in ("artist", "primary_artist")} - {""}
+        if not title or not artists:
+            return
+        with self.lock:
+            for index, item in enumerate(self.items):
+                song, artist = song_artist(item["song"], item.get("artist", ""))
+                if not item["played"] and normalized(song) == title and normalized(artist) in artists:
+                    self._save(self.items[:index] + [dict(item, played=True)] + self.items[index+1:])
+                    return
+
+    def vote(self, item_id, address):
+        voter = hashlib.blake2b(address.encode(), key=self.vote_key.encode(), digest_size=12).hexdigest()
+        with self.lock:
+            for index, item in enumerate(self.items):
+                if not item["played"] and item["id"] == item_id:
+                    voters = item.get("voters") or []
+                    if voter not in voters and len(voters) < 500:
+                        self._save(self.items[:index] + [dict(item, voters=voters + [voter])] + self.items[index+1:])
+                    return True
+        return False
 
     def remove(self, item_id):
         with self.lock:
             found = [i for i in self.items if i["id"] == item_id]
             if found:
-                self.items = [i for i in self.items if i["id"] != item_id]
-                self._save()
+                self._save([i for i in self.items if i["id"] != item_id])
         return found[0] if found else None
 
     def clear(self):
         with self.lock:
-            self.items = [i for i in self.items if i["played"]]
-            self._save()
+            self._save([i for i in self.items if i["played"]])
 
     def snapshot(self):
+        def display(item):
+            return dict({key: value for key, value in item.items() if key != "voters"},
+                        votes=len(item.get("voters") or []))
         with self.lock:
-            pending = [dict(i) for i in self.items if not i["played"]]
-            played = [dict(i) for i in self.items if i["played"]][-HISTORY:][::-1]
+            pending = sorted((display(i) for i in self.items if not i["played"]), key=lambda item: -item["votes"])
+            played = [display(i) for i in self.items if i["played"]][-HISTORY:][::-1]
             return {"items": pending, "played": played, "pending": len(pending),
                     "playedCount": len(self.items) - len(pending), "limit": self.limit}
 
 
 class Gate:
-    """One request every two seconds per phone: a double tap is not a request."""
-    def __init__(self, every=2.0):
-        self.every, self.seen = every, {}
+    def __init__(self, limit, period, every=0):
+        self.limit, self.period, self.every = limit, period, every
+        self.seen = {}
+        self.lock = threading.Lock()
 
-    def allow(self, address):
+    def allow(self, address, *, charge=True):
         now = time.monotonic()
-        if now - self.seen.get(address, 0) < self.every:
-            return False
-        if len(self.seen) > 400:
-            self.seen = {k: v for k, v in self.seen.items() if now - v < 60}
-        self.seen[address] = now
-        return True
+        with self.lock:
+            if len(self.seen) >= 512:
+                self.seen = {k: v for k, v in self.seen.items() if now - v[-1] < self.period}
+                if len(self.seen) >= 512 and address not in self.seen:
+                    return False
+            events = self.seen.get(address, deque())
+            while events and now - events[0] >= self.period:
+                events.popleft()
+            if len(events) >= self.limit or (events and now - events[-1] < self.every):
+                return False
+            if charge:
+                events.append(now)
+                self.seen[address] = events
+            elif not events:
+                self.seen.pop(address, None)
+            return True
+
+
+def search_tracks(query):
+    params = urllib.parse.urlencode({"term": query, "entity": "song", "limit": 6})
+    with urllib.request.urlopen("https://itunes.apple.com/search?" + params, timeout=4) as response:
+        body = json.loads(response.read(256_001))
+    if not isinstance(body, dict) or not isinstance(body.get("results"), list):
+        raise ValueError("Respuesta de catálogo no válida")
+    return [{"song": tidy(row.get("trackName"), 96), "artist": tidy(row.get("artistName"), 96)}
+            for row in body["results"][:6] if isinstance(row, dict) and row.get("trackName") and row.get("artistName")]
 
 
 def lan_address():
@@ -147,9 +220,13 @@ def qr_data_uri(text):
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    timeout = 8
 
     def do_GET(self):
-        route = self.path.split("?", 1)[0].rstrip("/") or "/"
+        if not self._allow_origin():
+            return self._json({"error": "Origen no permitido."}, 403)
+        url = urllib.parse.urlsplit(self.path)
+        route = url.path.rstrip("/") or "/"
         pages = {"/": ("audience.html", "text/html; charset=utf-8", "no-store"),
                  "/mesa": ("host.html", "text/html; charset=utf-8", "no-store"),
                  "/lab.css": ("lab.css", "text/css; charset=utf-8", "no-store"),
@@ -164,25 +241,55 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"error": "Falta " + name}, 500)
         if route == "/api/queue":
             return self._json(self.server.queue.snapshot())
+        if route == "/api/search":
+            query = tidy(urllib.parse.parse_qs(url.query).get("q", [""])[0], 96)
+            if len(query) < 2:
+                return self._json({"results": []})
+            if not self.server.search_gate.allow(self.client_address[0]):
+                return self._json({"error": "Espera antes de volver a buscar."}, 429)
+            try:
+                return self._json({"results": search_tracks(query)})
+            except (OSError, ValueError):
+                return self._json({"error": "Catálogo no disponible. Puedes pedir la canción manualmente."}, 503)
         self._json({"error": "No existe"}, 404)
 
     def do_HEAD(self):
         self.do_GET()
 
     def do_POST(self):
+        if not self._allow_origin():
+            self.close_connection = True
+            return self._json({"error": "Origen no permitido."}, 403)
+        try:
+            self._post()
+        except OSError:
+            self._json({"error": "No se pudo guardar la cola."}, 503)
+
+    def _post(self):
         route = self.path.split("?", 1)[0].rstrip("/")
         payload = self._payload()
         if payload is None:
+            self.close_connection = True
             return self._json({"error": "Petición no válida."}, 400)
         if route == "/api/request":
             if not self.server.gate.allow(self.client_address[0]):
                 return self._json({"error": "Espera un segundo y vuelve a pedir."}, 429)
-            item, message = self.server.queue.add(payload.get("name"), payload.get("song"))
+            item, message = self.server.queue.add(payload.get("name"), payload.get("song"), payload.get("artist"))
             answer = self.server.queue.snapshot()
-            answer.update(item=item, message=message)
+            answer.update(item={"id": item["id"]} if item else None, message=message)
             return self._json(answer, 200 if item else 400)
+        if route == "/api/vote":
+            if not self.server.vote_gate.allow(self.client_address[0]):
+                return self._json({"error": "Espera antes de votar de nuevo."}, 429)
+            if type(payload.get("id")) is not int or not self.server.queue.vote(payload["id"], self.client_address[0]):
+                return self._json({"error": "La petición ya no está en la cola."}, 404)
+            return self._json(self.server.queue.snapshot())
         if route == "/api/host":
-            if not secrets.compare_digest(str(payload.get("pin", "")), self.server.pin):
+            pin = payload.get("pin")
+            correct = isinstance(pin, str) and pin.isascii() and secrets.compare_digest(pin, self.server.pin)
+            if not self.server.pin_gate.allow(self.client_address[0], charge=not correct):
+                return self._json({"error": "Demasiados intentos. Espera un minuto."}, 429)
+            if not correct:
                 return self._json({"error": "PIN incorrecto."}, 403)
             op, item_id = payload.get("op", ""), payload.get("id")
             if op == "played":
@@ -194,12 +301,19 @@ class Handler(BaseHTTPRequestHandler):
             elif op == "clear":
                 self.server.queue.clear()
             answer = self.server.queue.snapshot()
-            answer.update(url=self.server.lan_url, qr=qr_data_uri(self.server.lan_url),
+            answer.update(url=self.server.lan_url, qr=self.server.qr,
                           local=self.server.local_only)
             return self._json(answer)
         self._json({"error": "No existe"}, 404)
 
+    def _allow_origin(self):
+        host = self.headers.get("Host", "")
+        origin = self.headers.get("Origin")
+        return host in self.server.hosts and (origin is None or origin == "http://" + host)
+
     def _payload(self):
+        if self.headers.get_content_type() != "application/json":
+            return None
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except (TypeError, ValueError):
@@ -238,14 +352,20 @@ class LabServer(ThreadingHTTPServer):
     def __init__(self, address, queue, pin, verbose=False):
         super().__init__(address, Handler)
         self.queue, self.pin, self.verbose = queue, str(pin), verbose
-        self.gate, self.lan_url = Gate(), ""
+        self.gate = Gate(5, 300, 2)
+        self.search_gate = Gate(10, 60, 1)
+        self.vote_gate = Gate(20, 60)
+        self.pin_gate = Gate(5, 60)
         self.local_only = (self.server_address[0] or "").startswith(("127.", "::1", "localhost"))
 
 
 def build(host="0.0.0.0", port=8099, data=DATA, pin=None, verbose=False):
-    server = LabServer((host, port), Queue(data), pin or str(secrets.randbelow(9000) + 1000), verbose)
+    server = LabServer((host, port), Queue(data), pin or f"{secrets.randbelow(1_000_000):06d}", verbose)
     address = lan_address() if host in ("0.0.0.0", "") else host
-    server.lan_url = "http://%s:%d/" % (address, server.server_address[1])
+    port = server.server_address[1]
+    server.lan_url = f"http://{address}:{port}/"
+    server.hosts = {f"{name}:{port}" for name in (address, "127.0.0.1", "localhost")}
+    server.qr = qr_data_uri(server.lan_url)
     return server
 
 
@@ -268,7 +388,8 @@ def main(argv=None):
     base = server.lan_url
     print("\n  PERRE'UTT LAB · mesa de peticiones")
     print("  Público   " + base)
-    print("  Anfitrión " + base + "mesa?pin=" + server.pin)
+    print("  Anfitrión " + base + "mesa")
+    print("  PIN de la mesa " + server.pin)
     if server.local_only:
         print("  Solo este equipo. Para que entren los móviles, quita --local.")
     else:

@@ -34,7 +34,8 @@ Los paquetes se construyen en cada sistema en
 Abre una ejecución correcta y descarga el artefacto de tu plataforma; los tags
 de versión publican los paquetes en **Releases**. El instalador Windows
 [2.5.0](releases/FIESTA-Native-Setup-2.5.0.exe) se conserva como versión anterior.
-Las compilaciones no llevan firma de editor ni notarización Apple.
+La firma de editor y la notarización Apple se activan al configurar las
+credenciales de publicación. [Firma de paquetes](docs/SIGNING.md).
 
 ## Diseñado para la pista
 
@@ -54,7 +55,9 @@ límites. La captura se procesa localmente: no se guarda ni se envía el audio.
 
 [PERRE’UTT LAB](perreutt_lab/) es la mesa de peticiones de la noche: el público
 escanea un QR desde el móvil y la cola aparece en el portátil del anfitrión con
-un PIN, mientras FIESTA Native pone la pantalla.
+un PIN. Activa **Ajustes → Evento → Abrir peticiones** para mostrar el QR y la
+cola en la tele. La mesa marca la petición cuando coinciden el título y el
+artista de la pista que suena. También se puede arrancar LAB por separado.
 
 ```sh
 python -m perreutt_lab.lab
@@ -64,8 +67,8 @@ python -m perreutt_lab.lab
 
 1. Instala o extrae el paquete de tu sistema. En macOS configura primero
    [BlackHole y la salida múltiple](docs/PLATFORMS.md#macos).
-2. Abre FIESTA y configura Spotify en Ajustes. Tu app de Spotify necesita el
-   redirect URI `http://127.0.0.1:8888/callback`.
+2. Abre **Ajustes → Equipo** y sigue los pasos para conectar Spotify. Para otro
+   reproductor, abre **Evento** y activa el modo invitado.
 3. Reproduce música en el mismo equipo y elige **Ritmo → Percusión del sistema**.
 
 Los datos personales se guardan fuera del programa. Consulta las
@@ -83,7 +86,7 @@ python scripts/build_native.py
 python scripts/package_native.py
 ```
 
-En Windows: `setup_desktop.ps1` y `build_installer.ps1 -Version 2.6.1`.
+En Windows: `setup_desktop.ps1` y `build_installer.ps1`.
 La [guía multiplataforma](docs/PLATFORMS.md) detalla las bibliotecas de Linux,
 los permisos de macOS y cómo ejecutar desde el código.
 

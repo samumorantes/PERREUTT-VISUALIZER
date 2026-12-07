@@ -2,6 +2,7 @@
 import colorsys
 import math
 import re
+from desktop.timing import PROFILES
 
 DEFAULTS = dict(mood="auto", source="loopback", timing="beats", strength=85.0,
                 threshold=1.75, autoThreshold=True, bassGain=100.0, trebleGain=100.0,
@@ -14,7 +15,8 @@ DEFAULTS = dict(mood="auto", source="loopback", timing="beats", strength=85.0,
                 smartContrast=True, qrEnabled=False, autoQuality=True, scanOn=True,
                 flicker=True, tilt=True, refresh=True, fish=True, transition="tv",
                 customPal=False, customPalCols=["#5a2a91", "#8f3f7d", "#2a6b91", "#c46a3f", "#3f915a"],
-                globalLock=False, easterEggs=True)
+                globalLock=False, easterEggs=True, guestMode=False,
+                eventMode=False, eventScreen="", eventWatchdog=False, labQrEnabled=True, labSecond=False)
 RANGES = {"strength": (0,100), "threshold": (1.5,10), "bassGain": (0,200), "trebleGain": (0,200), "lens": (0,100),
           "scan": (0,100), "mask": (0,100), "vignette": (0,100), "grain": (0,100),
           "fontSize": (3,16), "quality": (.5,1), "fluidStyle": (0,3), "phrase": (1,4),
@@ -65,7 +67,8 @@ GENRE_VISUAL_PRESETS = {
                       vignette=40, grain=18, stroke=3, shadow=65,
                       customPalCols=["#fe1bb0","#7428ed","#00cce5","#272477","#a512bd"])),
 }
-PRESET_KEYS = set(DEFAULTS) - {"mood","autoQuality","quality","source","threshold","autoThreshold","bassGain","trebleGain","fromLang","toLang","globalLock","reducedMotion"}
+PRESET_KEYS = set(DEFAULTS) - {"mood","autoQuality","quality","source","threshold","autoThreshold","bassGain","trebleGain","fromLang","toLang","globalLock","reducedMotion",
+                               "guestMode","eventMode","eventScreen","eventWatchdog","labQrEnabled","labSecond"}
 WEB_KEYS = dict(fs="fontSize",lensStrength="lens",mode="palette",flashStrength="strength",vig="vignette",noise="grain",moodOverride="mood")
 
 def clean_setting(key, value):
@@ -86,6 +89,8 @@ def clean_setting(key, value):
         if isinstance(value,list) and len(value)==5 and all(isinstance(c,str) and re.fullmatch(r"#[0-9a-fA-F]{6}",c) for c in value):
             return list(value)
         return None
+    if key == "eventScreen":
+        return value if isinstance(value, str) and len(value) <= 200 and (not value or value.isprintable()) else None
     if isinstance(DEFAULTS.get(key),bool) and isinstance(value,bool):
         return value
     return None
@@ -102,6 +107,32 @@ def validate(values, web=False):
         if clean is not None:
             out[key] = clean
     return out
+
+
+def clean_calibration(value):
+    if not isinstance(value, dict):
+        return {}
+    genre = value.get("genre")
+    clean = {"genre": genre if isinstance(genre, str) and genre in PROFILES else "auto"}
+    for key, low, high in (("offset", -500, 500), ("bpm", 40, 240), ("anchor", -3600, 86400)):
+        v = value.get(key)
+        if type(v) in (int, float) and low <= v <= high:
+            clean[key] = v
+    return clean
+
+
+def read_preferences(data):
+    if not isinstance(data, dict) or not any(key in data for key in ("settings", "tracks", "presets")):
+        raise ValueError("Configuración no válida")
+    settings, tracks, presets = (data.get(key, {}) for key in ("settings", "tracks", "presets"))
+    if not all(isinstance(value, dict) for value in (settings, tracks, presets)):
+        raise ValueError("Configuración no válida")
+    return (validate(settings),
+            {key: clean_calibration(value) for key, value in list(tracks.items())[-200:]
+             if isinstance(key, str) and key and len(key) <= 250 and isinstance(value, dict)},
+            {key: {k: v for k, v in validate(value).items() if k in PRESET_KEYS}
+             for key, value in presets.items()
+             if isinstance(key, str) and key.startswith(("song:", "artist:", "album:")) and isinstance(value, dict)})
 
 def preset_keys(track):
     if not track:

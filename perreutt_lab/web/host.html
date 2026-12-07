@@ -20,7 +20,7 @@
       <p class="kicker">Anfitrión</p>
       <h1 class="title small">La mesa</h1>
     </div>
-    <button id="clear" class="ghost" type="button">Vaciar</button>
+    <button id="clear" class="ghost" type="button" disabled>Vaciar</button>
   </div>
 
   <div class="board">
@@ -37,6 +37,11 @@
 
     <section class="queue">
       <div class="queue-head"><h2>Peticiones</h2><span id="count" class="pill">0</span></div>
+      <form id="unlock" class="card ask" autocomplete="off">
+        <label class="field" for="pin"><span>PIN de la mesa</span>
+          <input id="pin" type="password" inputmode="numeric" maxlength="24" required></label>
+        <button class="neon" type="submit">Abrir mesa</button>
+      </form>
       <ol id="list" class="list"></ol>
       <p id="empty" class="empty"><strong>Sin peticiones</strong>Cuando alguien escanee el QR, su canción aparece aquí.</p>
       <p id="status" class="status" role="status" aria-live="polite"></p>
@@ -49,9 +54,10 @@ const $ = id => document.getElementById(id);
 const list = $('list'), count = $('count'), empty = $('empty'), status = $('status');
 const history = $('history'), qr = $('qr'), url = $('url'), clear = $('clear');
 const hint = $('hint'), warn = $('warn');
-const pin = new URLSearchParams(location.search).get('pin') || sessionStorage.getItem('lab-pin') || '';
-if (pin) sessionStorage.setItem('lab-pin', pin);
-let timer, busy = false;
+let pin = '', timer, busy = false;
+const unlock = $('unlock');
+if (location.search) window.history.replaceState(null, '', location.pathname);
+sessionStorage.removeItem('lab-pin');
 
 function say(text, tone) {
   status.textContent = text;
@@ -77,7 +83,8 @@ function row(item, index, played) {
   if (played) line.className = 'done';
   const body = document.createElement('div');
   body.className = 'body';
-  body.append(tag('p', 'song', item.song), tag('p', 'by', item.name + ' · ' + ago(item.at)));
+  body.append(tag('p', 'song', item.song + (item.artist ? ' — ' + item.artist : '')),
+    tag('p', 'by', item.name + ' · ' + ago(item.at) + (item.votes ? ' · ' + item.votes + ' votos' : '')));
   const actions = document.createElement('div');
   actions.className = 'actions';
   if (played) {
@@ -120,18 +127,34 @@ async function send(op, id) {
       body: JSON.stringify({pin: pin, op: op, id: id})
     });
     const data = await response.json();
-    if (!response.ok) { say(data.error || 'No se pudo.', 'bad'); busy = false; return; }
+    if (!response.ok) {
+      if (response.status === 403 || response.status === 429) {
+        pin = '';
+        unlock.hidden = false;
+        clear.disabled = true;
+        list.replaceChildren();
+        count.textContent = '0';
+        qr.hidden = true;
+      }
+      say(data.error || 'No se pudo.', 'bad');
+      return;
+    }
+    unlock.hidden = true;
+    clear.disabled = false;
+    $('pin').value = '';
     render(data);
-    if (op) say('', '');
+    say('', '');
   } catch (error) {
     say('Sin conexión con la mesa.', 'bad');
+  } finally {
+    busy = false;
   }
-  busy = false;
 }
 
 function poll() {
-  send('', 0);
   clearTimeout(timer);
+  if (!pin) return;
+  send('', 0);
   timer = setTimeout(poll, document.hidden ? 15000 : 3000);
 }
 
@@ -139,13 +162,12 @@ clear.addEventListener('click', () => {
   if (confirm('¿Vaciar las peticiones pendientes?')) send('clear');
 });
 
-if (!pin) {
-  say('Abre la dirección con PIN que imprime la terminal.', 'bad');
-  clear.disabled = true;
-  hint.hidden = true;
-} else {
+unlock.addEventListener('submit', event => {
+  event.preventDefault();
+  if (busy) return;
+  pin = $('pin').value.trim();
   poll();
-}
+});
 document.addEventListener('visibilitychange', poll);
 </script>
 </body>

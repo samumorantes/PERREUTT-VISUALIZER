@@ -19,9 +19,13 @@
   <p class="lede">Salsa, bachata o reguetón. La mesa la pone en la pantalla grande.</p>
 
   <form id="ask" class="card ask" autocomplete="off">
-    <label class="field" for="song"><span>Canción y artista</span>
+    <label class="field" for="song"><span>Canción</span>
       <input id="song" name="song" maxlength="96" required
-             placeholder="La vida es un carnaval — Celia Cruz"></label>
+             placeholder="La vida es un carnaval"></label>
+    <label class="field" for="artist"><span>Artista</span>
+      <input id="artist" name="artist" maxlength="96" placeholder="Celia Cruz"></label>
+    <button id="search" class="ghost" type="button">Buscar en el catálogo</button>
+    <div id="results" class="actions"></div>
     <label class="field" for="name"><span>Tu nombre <em>opcional</em></span>
       <input id="name" name="name" maxlength="24" placeholder="Cómo te llamas"></label>
     <button id="send" class="neon" type="submit">Pedir</button>
@@ -38,7 +42,8 @@
 <script>
 const $ = id => document.getElementById(id);
 const list = $('list'), count = $('count'), empty = $('empty'), status = $('status');
-const form = $('ask'), send = $('send'), song = $('song'), name = $('name');
+const form = $('ask'), send = $('send'), song = $('song'), artist = $('artist'), name = $('name');
+const search = $('search'), results = $('results');
 let timer, sending = false;
 
 function tag(name, className, text) {
@@ -55,11 +60,61 @@ function render(data) {
     const row = document.createElement('li');
     const body = document.createElement('div');
     body.className = 'body';
-    body.append(tag('p', 'song', item.song), tag('p', 'by', item.name));
-    row.append(tag('span', 'num', String(index + 1).padStart(2, '0')), body);
+    body.append(tag('p', 'song', item.song + (item.artist ? ' — ' + item.artist : '')), tag('p', 'by', item.name));
+    const vote = tag('button', 'ghost', 'Votar · ' + item.votes);
+    vote.setAttribute('aria-label', 'Votar por ' + item.song + ' · ' + item.votes + ' votos');
+    vote.addEventListener('click', () => castVote(vote, item.id));
+    row.append(tag('span', 'num', String(index + 1).padStart(2, '0')), body, vote);
     return row;
   }));
 }
+
+async function castVote(button, id) {
+  button.disabled = true;
+  try {
+    const response = await fetch('/api/vote', {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({id})
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error);
+    render(data);
+    status.textContent = 'Voto registrado';
+    status.dataset.tone = 'ok';
+  } catch (error) {
+    status.textContent = error.message || 'No se pudo votar.';
+    status.dataset.tone = 'bad';
+  } finally {
+    button.disabled = false;
+  }
+}
+
+search.addEventListener('click', async () => {
+  const query = (song.value + ' ' + artist.value).trim();
+  if (query.length < 2) { song.focus(); return; }
+  search.disabled = true;
+  results.replaceChildren();
+  try {
+    const response = await fetch('/api/search?q=' + encodeURIComponent(query));
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error);
+    if (!data.results.length) results.append(tag('p', 'meta', 'Sin resultados.'));
+    for (const track of data.results) {
+      const option = tag('button', 'ghost', track.song + ' — ' + track.artist);
+      option.type = 'button';
+      option.addEventListener('click', () => {
+        song.value = track.song;
+        artist.value = track.artist;
+        results.replaceChildren();
+        name.focus();
+      });
+      results.append(option);
+    }
+  } catch (error) {
+    results.append(tag('p', 'meta', error.message || 'La búsqueda no está disponible.'));
+  } finally {
+    search.disabled = false;
+  }
+});
 
 async function pull() {
   try {
@@ -82,7 +137,7 @@ form.addEventListener('submit', async event => {
     const response = await fetch('/api/request', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({song: song.value, name: name.value})
+      body: JSON.stringify({song: song.value, artist: artist.value, name: name.value})
     });
     const data = await response.json();
     if (response.ok && data.items) {
@@ -90,6 +145,8 @@ form.addEventListener('submit', async event => {
       status.textContent = 'En la mesa · puesto ' + String(place).padStart(2, '0');
       status.dataset.tone = 'ok';
       song.value = '';
+      artist.value = '';
+      results.replaceChildren();
       song.focus();
       render(data);
     } else {

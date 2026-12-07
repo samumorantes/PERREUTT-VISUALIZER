@@ -9,11 +9,13 @@ import time
 import faulthandler
 
 from native_platform import data_directory, graphics_backend
+from desktop.event_mode import EventPower, set_autostart, supervise, watchdog_enabled
+from desktop.version import VERSION
 
 os.environ.setdefault("QSG_RHI_BACKEND", graphics_backend())
 os.environ.setdefault("QT_QUICK_CONTROLS_STYLE", "Basic")
 
-from PySide6.QtCore import QObject, QTimer, QUrl, QMetaObject, qInstallMessageHandler
+from PySide6.QtCore import QObject, QTimer, QUrl, QMetaObject, QLockFile, qInstallMessageHandler
 from PySide6.QtGui import QGuiApplication, QIcon, QFontDatabase
 from PySide6.QtQml import QQmlApplicationEngine, QQmlEngine
 from PySide6.QtQuick import QQuickWindow  # required by the packager
@@ -22,11 +24,12 @@ from shiboken6 import delete
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument("--event-child", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--smoke-test", action="store_true")
     parser.add_argument("--smoke-output", default="native-smoke.png")
     parser.add_argument("--smoke-settings", action="store_true")
     parser.add_argument("--smoke-showcase", action="store_true")
-    parser.add_argument("--smoke-tab", type=int, choices=range(4), default=0)
+    parser.add_argument("--smoke-tab", type=int, choices=range(6), default=0)
     parser.add_argument("--smoke-lens", type=float)
     parser.add_argument("--smoke-style", choices=('salsa','bachata','reggaeton'))
     parser.add_argument("--smoke-transition", choices=('tv','shutter','vinyl','flashcolor','none'))
@@ -35,12 +38,28 @@ def main():
     root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
     data = data_directory()
     data.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not args.smoke_test and not args.event_child and watchdog_enabled(data):
+        return supervise(data)
+    app = QGuiApplication(sys.argv[:1])
+    app.setApplicationName("FIESTA Native")
+    app.setApplicationVersion(VERSION)
+    app.setOrganizationName("FIESTA")
+    instance = QLockFile(str(data / "desktop.lock"))
+    if not args.smoke_test:
+        if not instance.tryLock(100):
+            return 0
+    # Only the instance that owns the lock may retire the previous crash log.
+    try:
+        (data / "startup-error.log").unlink(missing_ok=True)
+    except OSError:
+        pass
     # Keep the descriptor open until process exit, including interpreter/Qt
     # teardown. Fatal native crashes otherwise have no stderr in app bundles.
     crash_fd = os.open(data / 'native-crash.log', os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     faulthandler.enable(file=crash_fd)
     # Migrate local credentials only at runtime; they are never build inputs.
     origin = Path(sys.executable).parent if getattr(sys, "frozen", False) else root
+    imported_marker = data / '.credentials-migrated'
     if not args.smoke_test and not (data / '.credentials-imported').exists():
         candidates = [origin, origin.parent.parent]
         for name in ("config.json", "token.json", "spicy_key.txt"):
@@ -48,6 +67,8 @@ def main():
                 for folder in candidates:
                     if (folder / "server.py").exists() and (folder / name).exists():
                         shutil.copy2(folder / name, data / name)
+                        if name == "token.json":
+                            imported_marker.touch()
                         break
         (data / '.credentials-imported').touch()
     log_path = data / "desktop.log"
@@ -72,9 +93,6 @@ def main():
     backend.BASE = str(data)
     backend.SPICY_KEY = "" if args.smoke_test else backend._load_spicy_key()
     from desktop.controller import Controller
-    app = QGuiApplication(sys.argv[:1])
-    app.setApplicationName("FIESTA Native")
-    app.setOrganizationName("FIESTA")
     app.setWindowIcon(QIcon(str(root / "fiesta.ico")))
     family = "Consolas"
     font_id = QFontDatabase.addApplicationFont(str(root / "desktop" / "arcade.ttf"))
@@ -82,7 +100,7 @@ def main():
         family = QFontDatabase.applicationFontFamilies(font_id)[0]
     grotesk_id = QFontDatabase.addApplicationFont(str(root / 'desktop' / 'grotesk.ttf'))
     grotesk = QFontDatabase.applicationFontFamilies(grotesk_id)[0] if grotesk_id >= 0 else 'Segoe UI'
-    controller = Controller(data, smoke=args.smoke_test)
+    controller = Controller(data, smoke=args.smoke_test, imported=imported_marker.exists())
     QQmlEngine.setObjectOwnership(controller, QQmlEngine.ObjectOwnership.CppOwnership)
     if args.smoke_test and args.smoke_lens is not None:
         controller.setSetting("lens", args.smoke_lens)
@@ -142,6 +160,54 @@ def main():
     controller.openSecond.connect(open_second)
     app.aboutToQuit.connect(controller.shutdown)
     first = new_window()
+    power = EventPower()
+    event_state = None
+
+    def refresh_screens():
+        screens = app.screens()
+        controller.set_view(screens=[{"id": "", "label": "Pantalla principal"}] + [
+            {"id": screen.name(), "label": f"{screen.name()} · {screen.size().width()} × {screen.size().height()}"}
+            for screen in screens if screen.name()])
+
+    def apply_event():
+        nonlocal event_state
+        enabled, chosen = (controller.settings[key] for key in ("eventMode", "eventScreen"))
+        screens = app.screens()
+        target = next((screen for screen in screens if screen.name() == chosen), app.primaryScreen())
+        state = enabled, target
+        if event_state == state:
+            return
+        if enabled and target:
+            first.setScreen(target)
+            first.setPosition(target.geometry().topLeft())
+            first.showFullScreen()
+        elif event_state and event_state[0]:
+            first.showNormal()
+        if event_state is None or enabled != event_state[0]:
+            inhibited = power.set(enabled)
+            controller.set_view(eventStatus=("Suspensión automática bloqueada mientras FIESTA esté abierto."
+                                             if inhibited else "El sistema no permitió bloquear la suspensión.") if enabled else "")
+            if enabled and power.process:
+                process = power.process
+                def check_power():
+                    if power.process is process and process.poll() is not None:
+                        controller.set_view(eventStatus="El sistema no permitió bloquear la suspensión.")
+                QTimer.singleShot(1000, controller, check_power)
+        event_state = state
+
+    refresh_screens()
+    if not args.smoke_test:
+        try:
+            controller.set_view(autostart=set_autostart())
+        except OSError:
+            pass
+        controller.settingsChanged.connect(apply_event)
+        app.screenAdded.connect(refresh_screens)
+        app.screenRemoved.connect(refresh_screens)
+        app.screenAdded.connect(apply_event)
+        app.screenRemoved.connect(apply_event)
+        app.aboutToQuit.connect(lambda: power.set(False))
+        apply_event()
     result_code = 0
     if args.smoke_test:
         started = time.monotonic()
