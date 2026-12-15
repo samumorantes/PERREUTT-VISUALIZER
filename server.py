@@ -42,14 +42,21 @@ SCOPE = "user-read-playback-state user-read-currently-playing"
 UA = "FiestaVisualizer/1.0 (proyecto local, Windows)"
 LRCLIB = "https://lrclib.net/api"
 SPICY = "https://api.spicylyrics.org/v1/lyrics/"
+# Client ID público de la app de FIESTA (PKCE, sin secreto). config.json puede
+# sustituirlo por una app propia; si no existe, conectar es un solo clic.
+DEFAULT_CLIENT_ID = "c23b9c49536f4f568ba91a7da51bef01"
 
 
-def load_client_id():
+def saved_client_id():
     try:
         with open(CONFIG, encoding="utf-8") as f:
             return (json.load(f).get("client_id") or "").strip()
     except Exception:
         return ""
+
+
+def load_client_id():
+    return saved_client_id() or DEFAULT_CLIENT_ID
 
 
 CLIENT_ID = load_client_id()
@@ -70,12 +77,12 @@ def _load_spicy_key():
 
 SPICY_KEY = _load_spicy_key()
 
-_pkce = {}          # state -> (code_verifier, expira_ts) entre /login y /callback
+_pkce = {}          # state -> (code_verifier, expira_ts, client_id) entre /login y /callback
 _track_cache = {}   # "track_id|max_words" -> {"lyrics": [...], "beats": [...], ...}
 _cache_lock = threading.Lock()
 _static_cache = {}
 DEBUG = os.environ.get("FIESTA_DEBUG") == "1"
-PKCE_TTL = 600      # segundos que tiene el usuario para autorizar en Spotify
+PKCE_TTL = 3600     # la página de Spotify puede quedar abierta antes de aceptar
 
 
 def log(*args):
@@ -92,23 +99,30 @@ def _bounded_cache_set(d, k, v, max_size=400):
         d[k] = v
 
 
-def _pkce_store(state, verifier):
+def _pkce_store(state, verifier, client_id=None):
     """Guarda el verifier del login y limpia los states caducados."""
     now = time.time()
     with _cache_lock:
-        for k in [k for k, (_, exp) in _pkce.items() if exp < now]:
+        for k in [k for k, v in _pkce.items() if v[1] < now]:
             _pkce.pop(k, None)
-        _pkce[state] = (verifier, now + PKCE_TTL)
+        _pkce[state] = (verifier, now + PKCE_TTL, client_id or CLIENT_ID)
 
 
-def _pkce_take(state):
-    """Recupera y consume el verifier de un state (None si no existe o caducó)."""
+def _pkce_peek(state):
+    """Devuelve (verifier, client_id) sin consumir el state, para poder reintentar."""
+    now = time.time()
     with _cache_lock:
-        item = _pkce.pop(state, None)
-    if not item:
-        return None
-    verifier, exp = item
-    return verifier if exp >= time.time() else None
+        item = _pkce.get(state)
+        if item and item[1] < now:
+            _pkce.pop(state, None)
+            item = None
+    return (item[0], item[2]) if item else None
+
+
+def _pkce_drop(state):
+    """Consume el state cuando la sesión ya quedó guardada."""
+    with _cache_lock:
+        _pkce.pop(state, None)
 
 
 # ---------------------------------------------------------------- helpers HTTP
@@ -234,16 +248,18 @@ def access_token(*, rejected=None):
             return None
         if t.get("expires_at", 0) > time.time() + 60 and t.get("access_token") != rejected:
             return t.get("access_token")
+        client_id = t.get("client_id") or CLIENT_ID
         st, data = token_exchange({
             "grant_type": "refresh_token",
             "refresh_token": t.get("refresh_token", ""),
-            "client_id": CLIENT_ID,
+            "client_id": client_id,
         })
-        if st != 200 or not data:
+        if st != 200 or not isinstance(data, dict) or not data.get("access_token"):
             log("[oauth] refresh del token falló (HTTP %s)" % st)
             return None
         t["access_token"] = data["access_token"]
         t["expires_at"] = time.time() + data.get("expires_in", 3600)
+        t["client_id"] = client_id
         if data.get("refresh_token"):
             t["refresh_token"] = data["refresh_token"]
         save_tokens(t)
@@ -1357,6 +1373,20 @@ def build_state(max_words=4, force=False, *, native=False):
     return out
 
 
+def oauth_page(title, message, *, links=(), detail=""):
+    """Página local de resultado OAuth, legible también al volver al navegador."""
+    buttons = "".join('<p><a href="%s">%s</a></p>'
+                      % (html.escape(href, quote=True), html.escape(label)) for href, label in links)
+    extra = '<p class="detail">%s</p>' % html.escape(detail) if detail else ""
+    return ('<!doctype html><meta charset="utf-8"><title>FIESTA · %s</title>'
+            '<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#101820;'
+            'color:#f0f2fb;font:16px/1.5 system-ui,sans-serif}main{max-width:560px;padding:32px}'
+            'h1{font-size:24px}p{margin:12px 0}a{color:#9ce9d1}'
+            '.detail{color:#b9c6dc;font-size:13px}</style>'
+            '<main><h1>%s</h1><p>%s</p>%s%s</main>'
+            % (html.escape(title), html.escape(title), html.escape(message), extra, buttons))
+
+
 # ---------------------------------------------------------------- HTTP server
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -1397,10 +1427,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return urllib.parse.parse_qs(u.query)
 
     # ---------- OAuth ----------
+    def _oauth_redirect(self):
+        # El servidor nativo usa un puerto libre; Spotify PKCE admite cualquier
+        # puerto loopback mientras coincida la ruta registrada (/callback).
+        return getattr(self.server, "redirect_uri", None) or REDIRECT_URI
+
     def _login(self, u):
         if not CLIENT_ID:
-            self._html("<h2>Falta el Client ID</h2><p>Abre <b>config.json</b> y pega tu "
-                       "Client ID de Spotify (ver README.md).</p><a href='/'>Volver</a>")
+            self._html(oauth_page("Falta el Client ID",
+                                  "Abre config.json y pega tu Client ID de Spotify, o usa la app de FIESTA."),
+                       code=400)
             return
         verifier = secrets.token_urlsafe(64)[:100]
         state = secrets.token_urlsafe(16)
@@ -1409,7 +1445,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
         q = urllib.parse.urlencode({
             "client_id": CLIENT_ID, "response_type": "code",
-            "redirect_uri": REDIRECT_URI, "scope": SCOPE,
+            "redirect_uri": self._oauth_redirect(), "scope": SCOPE,
             "state": state, "code_challenge": challenge,
             "code_challenge_method": "S256",
         })
@@ -1417,41 +1453,81 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def _callback(self, u):
         q = self._query(u)
+        state = q.get("state", [""])[0]
         if q.get("error"):
-            self._html("<h2>Autorización rechazada</h2><p>%s</p><a href='/'>Volver</a>"
-                       % html.escape(q["error"][0]))
+            reason = q["error"][0]
+            log("[oauth] autorización rechazada: %s" % reason[:80])
+            message = ("Cancelaste el acceso en Spotify. Vuelve a FIESTA y pulsa Conectar con Spotify cuando quieras."
+                       if reason == "access_denied" else
+                       "Spotify no autorizó el acceso (%s). Vuelve a FIESTA y pulsa Conectar con Spotify." % reason)
+            self._html(oauth_page("Autorización cancelada", message,
+                                  links=[("/login", "Reintentar autorización")]))
             return
-        code, state = q.get("code", [""])[0], q.get("state", [""])[0]
-        verifier = _pkce_take(state)
-        log("[oauth] callback: code=%d bytes, verifier=%s" % (len(code), bool(verifier)))
-        if not verifier:
-            self._send(400, "state inválido", "text/plain")
+        code = q.get("code", [""])[0]
+        pending = _pkce_peek(state)
+        log("[oauth] callback: code=%d bytes, verifier=%s" % (len(code), bool(pending)))
+        if not code or not pending:
+            self._html(oauth_page(
+                "Enlace de autorización caducado",
+                "Este enlace ya no es válido: puede haber caducado o ya se usó. "
+                "Vuelve a FIESTA y pulsa Conectar con Spotify.",
+                links=[("/login", "Reintentar autorización")]), code=400)
             return
+        verifier, client_id = pending
         form = {
             "grant_type": "authorization_code", "code": code,
-            "redirect_uri": REDIRECT_URI, "client_id": CLIENT_ID,
+            "redirect_uri": self._oauth_redirect(), "client_id": client_id,
             "code_verifier": verifier,
         }
-        st, data = token_exchange(form)
-        if st == 0:  # fallo de red transitorio -> un reintento
-            log("[oauth] fallo de red, reintentando...")
-            time.sleep(1)
-            st, data = request("https://accounts.spotify.com/api/token", form=form)
+        st, data = 0, None
+        for attempt in range(2):
+            st, data = token_exchange(form)
+            if st == 0 or st == 429 or st >= 500:
+                log("[oauth] fallo transitorio (HTTP %s); reintento %d" % (st, attempt + 1))
+                if attempt == 0:
+                    time.sleep(.8)
+                    continue
+            break
         if st == 200 and isinstance(data, dict) and data.get("access_token"):
-            save_tokens({
-                "access_token": data["access_token"],
-                "refresh_token": data.get("refresh_token", ""),
-                "expires_at": time.time() + data.get("expires_in", 3600),
-                "scope": data.get("scope", ""),
-            })
+            try:
+                save_tokens({
+                    "access_token": data["access_token"],
+                    "refresh_token": data.get("refresh_token", ""),
+                    "expires_at": time.time() + data.get("expires_in", 3600),
+                    "scope": data.get("scope", ""),
+                    "client_id": client_id,
+                })
+            except OSError as exc:
+                _pkce_drop(state)
+                log("[oauth] no se pudo guardar token.json: %r" % exc)
+                self._html(oauth_page(
+                    "No se pudo guardar la sesión",
+                    "Spotify autorizó el acceso, pero FIESTA no pudo guardar la sesión en la carpeta de datos. "
+                    "Revisa que la carpeta sea escribible y vuelve a intentarlo.",
+                    links=[("/login", "Reintentar autorización")]), code=500)
+                return
+            _pkce_drop(state)
             self._redirect("/")
             return
-        log("[oauth] intercambio de token -> HTTP %s" % st)
-        detail = data if isinstance(data, str) else (
-            json.dumps(data, ensure_ascii=False) if data else "respuesta vacía")
-        self._html("<h2>Error al obtener el token</h2><p>HTTP %s</p><p>%s</p>"
-                   "<p><a href='/login'>Reintentar conexión</a></p><a href='/'>Volver</a>"
-                   % (st, html.escape(str(detail))))
+        error = data.get("error", "") if isinstance(data, dict) else ""
+        detail = ("HTTP %s" % st) + (" · " + error if error else "")
+        log("[oauth] intercambio de token -> %s" % detail)
+        retry_here = st == 0 or st == 429 or st >= 500
+        if retry_here:
+            message = ("Spotify no pudo completar la conexión ahora mismo (red o límite temporal). "
+                       "Comprueba la conexión a Internet y pulsa Reintentar.")
+            links = [(self.path, "Reintentar"), ("/login", "Empezar de nuevo")]
+        elif error == "invalid_client":
+            message = ("El Client ID no coincide con la app que autorizaste. Vuelve a FIESTA y pulsa "
+                       "Conectar con Spotify; si usas tu propia app, revisa el Client ID.")
+            links = [("/login", "Volver a intentar")]
+        else:
+            message = ("Spotify rechazó el código de autorización. Suele pasar si el enlace se abrió dos veces, "
+                       "caducó o la app no tiene registrada la dirección http://127.0.0.1:8888/callback. "
+                       "Vuelve a FIESTA y pulsa Conectar con Spotify.")
+            links = [("/login", "Volver a intentar")]
+        self._html(oauth_page("No se pudo conectar Spotify", message, links=links, detail=detail),
+                   code=502 if retry_here else 400)
 
     def _logout(self, u):
         try:
@@ -1704,6 +1780,15 @@ def port_in_use(port):
         return True
     finally:
         s.close()
+
+
+def auth_server(handler):
+    """Servidor local solo para OAuth, siempre en un puerto libre asignado por
+    el sistema. Spotify PKCE acepta cualquier puerto loopback mientras coincida
+    la ruta /callback registrada; así no choca con la edición web en 8888."""
+    srv = Server(("127.0.0.1", 0), handler)
+    srv.redirect_uri = "http://127.0.0.1:%d/callback" % srv.server_address[1]
+    return srv
 
 
 if __name__ == "__main__":

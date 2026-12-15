@@ -1,5 +1,18 @@
 # FIESTA — changelog
 
+## 2.8.0 — 2026-12-15
+- **Spotify en un clic:** Ajustes → Equipo conecta con la app pública de FIESTA
+  (OAuth PKCE) sin crear una app ni pegar un Client ID. «Usar mi propia app de
+  Spotify» sigue disponible como opción avanzada y permite volver a la app de
+  FIESTA.
+- **Conexión fiable:** el callback usa siempre un puerto local libre asignado
+  por el sistema (Spotify lo permite en PKCE), así que nunca ocupa el 8888 ni
+  comparte puerto con la edición web. El estado PKCE dura una hora, no se consume
+  si el intercambio falla y se reintenta ante errores transitorios (red, 5xx o
+  429); las páginas de resultado explican qué hacer.
+- **Sesión:** cada token recuerda su Client ID para renovarse aunque cambie la
+  app seleccionada; los errores al guardar la sesión se muestran con claridad.
+
 ## 2.7.0
 
 - **Corrección de arranque:** la aplicación ya no se cierra al iniciar por el

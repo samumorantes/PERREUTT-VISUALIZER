@@ -283,31 +283,54 @@ Popup {
     Component {
         id: setupPage
         Column {
+            id: setupContent
+            property bool ownApp: false
             spacing: 10
             Heading { text: "CONECTAR SPOTIFY" }
             Hint { text: bridge.view.status }
             Hint { visible: bridge.view.credentialsImported; text: "FIESTA encontró e importó una sesión anterior." }
-            Hint { visible: bridge.view.clientConfigured; text: "Ya tienes un Client ID guardado. Puedes autorizarlo de nuevo." }
-            Hint { text: "1. Abre el panel de Spotify y crea una app para FIESTA." }
-            GlassButton { width: parent.width; text: "Abrir Spotify Developer"; onClicked: bridge.spotifyDashboard() }
-            Hint { text: "2. Registra http://127.0.0.1:8888/callback como Redirect URI en esa app." }
-            GlassButton { width: parent.width; text: "Copiar dirección de redirección"; onClicked: bridge.copySpotifyCallback() }
-            Hint { text: "3. Pega el Client ID, autoriza en el navegador y reproduce una canción en Spotify." }
-            Input {
-                id: clientId; placeholderText: "Client ID de Spotify"; Accessible.name: placeholderText
-                maximumLength: 80
-            }
-            Hint {
-                visible: clientId.text.trim().length > 0 && !/^[a-fA-F0-9]{32}$/.test(clientId.text.trim())
-                text: "El Client ID tiene 32 caracteres hexadecimales."
-            }
             GlassButton {
-                width: parent.width; text: "Autorizar Spotify"
-                enabled: /^[a-fA-F0-9]{32}$/.test(clientId.text.trim()) || (clientId.text.trim() === "" && bridge.view.clientConfigured)
-                onClicked: bridge.connectSpotify(clientId.text)
+                width: parent.width
+                text: bridge.view.loggedIn ? "Reconectar Spotify" : "Conectar con Spotify"
+                onClicked: bridge.connectSpotify("")
             }
+            Hint { text: "Se abre Spotify en el navegador. Acepta el acceso y FIESTA se conecta solo." }
+            Hint { visible: bridge.view.clientConfigured; text: "Se usará tu app de Spotify guardada. Puedes cambiarla abajo." }
             GlassButton { width: parent.width; text: "Desconectar Spotify"; visible: bridge.view.loggedIn; onClicked: bridge.disconnectSpotify() }
             Hint { text: bridge.view.message; visible: text.length > 0 }
+            GlassButton {
+                text: setupContent.ownApp ? "Ocultar app propia" : "Usar mi propia app de Spotify"
+                onClicked: setupContent.ownApp = !setupContent.ownApp
+            }
+            Column {
+                visible: setupContent.ownApp
+                width: parent.width
+                spacing: 10
+                Hint { text: "Opcional. Necesaria si tu cuenta no está autorizada en la app de FIESTA o si prefieres tu propia app." }
+                Hint { text: "1. Crea una app en Spotify Developer." }
+                GlassButton { width: parent.width; text: "Abrir Spotify Developer"; onClicked: bridge.spotifyDashboard() }
+                Hint { text: "2. Añade http://127.0.0.1:8888/callback como Redirect URI." }
+                GlassButton { width: parent.width; text: "Copiar dirección de redirección"; onClicked: bridge.copySpotifyCallback() }
+                Hint { text: "3. Pega el Client ID (32 caracteres) y autoriza." }
+                Input {
+                    id: clientId; placeholderText: "Client ID de tu app"; Accessible.name: placeholderText
+                    maximumLength: 80
+                }
+                Hint {
+                    visible: clientId.text.trim().length > 0 && !/^[a-fA-F0-9]{32}$/.test(clientId.text.trim())
+                    text: "El Client ID tiene 32 caracteres hexadecimales."
+                }
+                GlassButton {
+                    width: parent.width; text: "Autorizar con mi app"
+                    enabled: /^[a-fA-F0-9]{32}$/.test(clientId.text.trim())
+                    onClicked: bridge.connectSpotify(clientId.text)
+                }
+                GlassButton {
+                    width: parent.width; text: "Volver a la app de FIESTA"
+                    visible: bridge.view.clientConfigured
+                    onClicked: bridge.resetSpotifyClient()
+                }
+            }
             Heading { text: "FIESTA NATIVE · " + bridge.view.version }
             GlassButton { width: parent.width; text: "Buscar actualización"; onClicked: bridge.checkUpdate() }
             Hint {

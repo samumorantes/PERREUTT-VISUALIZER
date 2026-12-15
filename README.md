@@ -67,7 +67,8 @@ python -m perreutt_lab.lab
 
 1. Instala o extrae el paquete de tu sistema. En macOS configura primero
    [BlackHole y la salida múltiple](docs/PLATFORMS.md#macos).
-2. Abre **Ajustes → Equipo** y sigue los pasos para conectar Spotify. Para otro
+2. Abre **Ajustes → Equipo** y pulsa **Conectar con Spotify**: se abre el
+   navegador, aceptas el acceso y FIESTA se conecta solo. Para otro
    reproductor, abre **Evento** y activa el modo invitado.
 3. Reproduce música en el mismo equipo y elige **Ritmo → Percusión del sistema**.
 

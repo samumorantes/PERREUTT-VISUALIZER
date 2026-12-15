@@ -2,7 +2,7 @@ import platform
 import re
 import sys
 
-VERSION = "2.7.0"
+VERSION = "2.8.0"
 REPOSITORY = "https://github.com/samumorantes/PERREUTT-VISUALIZER"
 LATEST = "https://api.github.com/repos/samumorantes/PERREUTT-VISUALIZER/releases/latest"
 

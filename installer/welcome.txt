@@ -14,5 +14,6 @@ Puedes elegir la carpeta y crear un acceso directo en el escritorio.
 Las actualizaciones y la desinstalación conservan tus ajustes y tu sesión.
 
 Spotify y las traducciones requieren conexión a Internet. Para conectar
-una cuenta nueva, consulta DESKTOP.md incluido en la aplicación.
+una cuenta, abre Ajustes → Equipo y pulsa Conectar con Spotify. Más detalles
+en DESKTOP.md, incluido en la aplicación.
 Las licencias de los componentes están en _internal\licenses.

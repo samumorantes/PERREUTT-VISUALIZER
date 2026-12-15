@@ -12,7 +12,8 @@ Instala para tu usuario en `%LOCALAPPDATA%/Programs/FIESTA-Native`, permite
 elegir carpeta, crea accesos directos y registra la desinstalación en Windows.
 No requiere permisos de administrador. Las actualizaciones usan la misma
 identidad y carpeta; los ajustes y la sesión en `%LOCALAPPDATA%/FIESTA-Native`
-se conservan incluso al desinstalar. No incluye credenciales del desarrollador.
+se conservan incluso al desinstalar. No incluye secretos ni sesiones personales;
+la conexión con Spotify usa OAuth PKCE con un Client ID público.
 Un paquete compilado sin certificado de editor puede mostrar una advertencia
 de Windows. El SHA-256 permite comprobar la integridad del archivo.
 [Firma de paquetes](docs/SIGNING.md).
@@ -125,9 +126,16 @@ trabajan fuera del hilo de la interfaz. No incluye Electron, Chromium ni WebView
 
 ## Equipo y configuración
 
-En **Equipo** puedes crear tu app de Spotify, copiar el Redirect URI, validar
-el Client ID y autorizarla. Reproduce una canción para confirmar la conexión.
-Si el puerto 8888 está ocupado, cierra la otra app que lo utiliza y reintenta.
+En **Equipo** pulsa **Conectar con Spotify**: se abre el navegador, aceptas el
+acceso y la sesión vuelve a FIESTA. Reproduce una canción para confirmar la
+conexión. La app de FIESTA está en modo desarrollo de Spotify, así que la cuenta
+debe estar en su lista de usuarios autorizados; si Spotify la rechaza, abre
+**Usar mi propia app de Spotify** para registrar tu app y pegar su Client ID (o
+pide al responsable de la app de FIESTA que añada tu cuenta en
+[developer.spotify.com/dashboard](https://developer.spotify.com/dashboard)). El
+callback nativo usa siempre un puerto local libre asignado por el sistema
+(Spotify lo permite en PKCE), así que puede convivir con la edición web en 8888
+en cualquier orden.
 Al abrir FIESTA se consulta GitHub y **Equipo** muestra la versión instalada,
 las notas y el enlace al paquete cuando hay una actualización.
 
@@ -145,11 +153,14 @@ La copia contiene solo configuración de FIESTA.
 
 Los ajustes y credenciales se guardan en `%LOCALAPPDATA%/FIESTA-Native`.
 Al ejecutar desde el checkout o su `dist/FIESTA`, se copian las credenciales
-existentes una sola vez, si faltan. **No se incluyen en el ejecutable**.
-En otro PC, introduce el Client ID en Ajustes → Equipo. Registra
-`http://127.0.0.1:8888/callback` en Spotify. Solo la autorización abre el navegador;
-después vuelve a la aplicación. Si el servidor web anterior ocupa 8888, ciérralo
-antes de reconectar. No hace falta cerrarlo para usar una sesión ya importada.
+existentes una sola vez, si faltan. El ejecutable no incluye sesiones ni
+secretos: solo el Client ID público de la app de FIESTA (PKCE no usa secreto).
+En otro PC, pulsa Conectar con Spotify. Con una app propia, registra
+`http://127.0.0.1:8888/callback` y pega el Client ID en Ajustes → Equipo. Solo la
+autorización abre el navegador; después vuelve a la aplicación. El servidor
+local de autorización del nativo usa siempre un puerto libre asignado por el
+sistema, por lo que no choca con la edición web. Si el navegador muestra un
+error, la página indica si hay que reintentar o volver a pulsar Conectar.
 La clave opcional de Spicy Lyrics va en `spicy_key.txt` dentro de esa carpeta.
 Errores de arranque: `startup-error.log`; avisos de Qt: `desktop.log`.
 

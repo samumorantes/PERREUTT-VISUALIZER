@@ -92,13 +92,15 @@ class Controller(QObject):
         self.lab_server = None
         self.lab_track = None
         self.logout_pending = False
+        saved_client = backend.saved_client_id()
         self._view = dict(title="FIESTA", artist="Aplicación nativa · GPU", cover="", playing=False,
                           status="Conectando con Spotify…", genre="Sin clasificar", genreKey="auto",
                           genreOrigin="", audio="Esperando reproducción", duration=0.0, chill=False,
                           queue="", offset=0.0, bpm=0.0, demo=False, message="", loggedIn=False,
                           palette=self.cover_palette, preset="", qrImage="", qrUrl="", qualityScale=1.0,
                           nextCover="", guest=False, guestLrc="", labUrl="", labQr="", labQueue=[],
-                          clientConfigured=bool(backend.CLIENT_ID) and not smoke, credentialsImported=imported,
+                          clientConfigured=bool(saved_client) and saved_client != backend.DEFAULT_CLIENT_ID and not smoke,
+                          credentialsImported=imported,
                           version=VERSION, updateVersion="", updatePage="", updateDownload="", updateStatus="",
                           screens=[], windowsHost=sys.platform == "win32", autostart=False, eventStatus="",
                           performance="", lyricSource="", special=False, thresholdStatus="",
@@ -696,7 +698,7 @@ class Controller(QObject):
         self.cancel_track_transition()
         self.logout_pending = True
         self.playback_revision += 1
-        backend.CLIENT_ID = ""
+        backend.CLIENT_ID = backend.load_client_id()
         def clear_credentials():
             try:
                 # Wait outside the GUI thread for any in-flight token refresh.
@@ -762,11 +764,11 @@ class Controller(QObject):
         if self.logout_pending:
             self.set_view(message="Terminando la desconexión; espera un momento.")
             return
-        client_id = client_id.strip()
-        if client_id and not re.fullmatch(r"[A-Fa-f0-9]{32}", client_id):
+        custom = client_id.strip()
+        if custom and not re.fullmatch(r"[A-Fa-f0-9]{32}", custom):
             self.set_view(message="El Client ID de Spotify debe tener 32 caracteres hexadecimales.")
             return
-        client_id = client_id or backend.CLIENT_ID or backend.load_client_id()
+        client_id = custom or backend.CLIENT_ID or backend.load_client_id()
         if not client_id:
             self.set_view(message="Introduce tu Client ID de Spotify para conectar.")
             return
@@ -782,30 +784,52 @@ class Controller(QObject):
                         elif u.path == "/callback":
                             self._callback(u)
                         elif u.path == "/":
-                            self._html("<h2>FIESTA</h2><p>Ya puedes cerrar esta pestaña y volver a la aplicación.</p>")
+                            self._html(backend.oauth_page("Spotify conectado",
+                                                          "Ya puedes cerrar esta pestaña y volver a FIESTA."))
                         else:
                             self._send(404, "Not found", "text/plain")
-                auth = backend.Server(("127.0.0.1", backend.PORT), AuthHandler)
+                auth = backend.auth_server(AuthHandler)
                 threading.Thread(target=auth.serve_forever, kwargs={"poll_interval": .1}, daemon=True).start()
                 self.auth_server = auth
         except OSError:
-            self.set_view(message=f"No se pudo usar el puerto {backend.PORT}. Cierra el FIESTA web u otra app que use ese puerto y reintenta con la misma dirección de redirección.")
+            self.set_view(message="No se pudo abrir un puerto local libre para autorizar Spotify. Cierra la app que lo esté usando y reintenta.")
             return
-        try:
-            Path(backend.CONFIG).write_text(json.dumps({"client_id": client_id}), encoding="utf-8")
-        except OSError:
-            self.set_view(message="No se pudo guardar el Client ID.")
-            return
-        backend.CLIENT_ID = client_id
-        self.set_view(clientConfigured=True)
-        if QDesktopServices.openUrl(QUrl(f"http://127.0.0.1:{backend.PORT}/login")):
+        if custom:
+            try:
+                Path(backend.CONFIG).write_text(json.dumps({"client_id": custom}), encoding="utf-8")
+            except OSError:
+                self.set_view(message="No se pudo guardar el Client ID.")
+                return
+            backend.CLIENT_ID = custom
+            self.set_view(clientConfigured=custom != backend.DEFAULT_CLIENT_ID)
+        else:
+            backend.CLIENT_ID = client_id
+        port = self.auth_server.server_address[1]
+        if QDesktopServices.openUrl(QUrl(f"http://127.0.0.1:{port}/login")):
             self.signed_out = False
             self.playback_revision += 1
             if self._settings["guestMode"]:
                 self.returnSpotify()
-            self.set_view(message=f"Autoriza Spotify. Redirect URI: {backend.REDIRECT_URI}")
+            self.set_view(message="Se abrió el navegador. Acepta el acceso y vuelve a FIESTA.")
         else:
             self.set_view(message="No se pudo abrir el navegador de autorización.")
+
+    @Slot()
+    def resetSpotifyClient(self):
+        tokens = backend.load_tokens()
+        if tokens and not tokens.get("client_id") and backend.CLIENT_ID:
+            tokens["client_id"] = backend.CLIENT_ID
+            try:
+                backend.save_tokens(tokens)
+            except OSError:
+                pass
+        try:
+            Path(backend.CONFIG).write_text(json.dumps({"client_id": backend.DEFAULT_CLIENT_ID}), encoding="utf-8")
+        except OSError:
+            self.set_view(message="No se pudo guardar la app de FIESTA.")
+            return
+        backend.CLIENT_ID = backend.DEFAULT_CLIENT_ID
+        self.set_view(clientConfigured=False, message="Se usará la app de Spotify de FIESTA en la próxima conexión.")
 
     @Slot()
     def shutdown(self):
@@ -1016,6 +1040,9 @@ class Controller(QObject):
                               lyricSource=data.get("lyrics_status", (data.get("lyrics") or [{}])[0].get("source", "")),
                               status="INVITADO · AUDIO DEL SISTEMA" if data.get("guest") else "DEMO · conecta Spotify"
                               if data.get("demo") else "SPOTIFY · SINCRONIZADO" if t else "ESPERANDO SPOTIFY")
+                if (data.get("logged_in") and not data.get("guest")
+                        and self._view["message"] == "Se abrió el navegador. Acepta el acceso y vuelve a FIESTA."):
+                    self.set_view(message="")
                 if data.get("error"):
                     self.set_view(status={"premium":"Spotify requiere Premium", "reconnect":"Sesión expirada · reconecta Spotify", "ratelimit":"Spotify limita las consultas · esperando"}.get(data["error"],"Spotify no disponible"))
                 if changed:

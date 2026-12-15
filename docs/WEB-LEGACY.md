@@ -39,7 +39,7 @@ antigua descrita más abajo.
 ## 🚀 Instalación (Windows)
 
 1. Instala [Python 3.11+](https://www.python.org/downloads/) (marca "Add to PATH")
-2. Crea una app gratuita en [developer.spotify.com/dashboard](https://developer.spotify.com/dashboard) y pega tu **Client ID** en `config.json` (añade `http://127.0.0.1:8888/callback` como Redirect URI)
+2. Opcional: crea una app gratuita en [developer.spotify.com/dashboard](https://developer.spotify.com/dashboard), pega tu **Client ID** en `config.json` y añade `http://127.0.0.1:8888/callback` como Redirect URI. Sin `config.json` se usa la app pública de FIESTA.
 3. Doble clic en:
 
 ```
