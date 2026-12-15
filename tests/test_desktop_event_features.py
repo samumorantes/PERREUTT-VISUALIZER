@@ -46,6 +46,143 @@ class EventFeatures(unittest.TestCase):
         c.returnSpotify()
         self.assertEqual(c.spotify_session(), (2, True))
 
+    def test_guest_uses_lrc_tags_and_restores_saved_track(self):
+        lrc = self.path / "pista.lrc"
+        lrc.write_text("[ti:Canción guardada]\n[ar:Artista LRC]\n[00:00.00]Primera línea\n[00:02.00]Segunda línea", encoding="utf-8")
+        c = self.controller
+        c.startGuest("", "", QUrl.fromLocalFile(str(lrc)))
+        self.assertEqual(c.view["title"], "Canción guardada")
+        self.assertEqual(c.view["artist"], "Artista LRC")
+        self.assertEqual(c.settings["guestTitle"], "Canción guardada")
+        self.assertEqual(c.settings["guestLrcPath"], str(lrc))
+        self.assertEqual(Path(c.view["guestLrcUrl"].toLocalFile()), lrc)
+        c.startGuest("Mi DJ", "", QUrl.fromLocalFile(str(lrc)))
+        self.assertEqual(c.view["title"], "Mi DJ")
+        self.assertEqual(c.view["artist"], "Artista LRC")
+        c.smoke = False
+        c.save()
+        c.smoke = True
+        restored = Controller(self.path / "native", smoke=True)
+        restored.timer.stop()
+        try:
+            self.assertTrue(restored.settings["guestMode"])
+            self.assertEqual(restored.settings["guestTitle"], "Mi DJ")
+            self.assertFalse(restored.restoreGuest())
+            self.assertTrue(restored.view["guest"])
+            self.assertEqual(restored.view["title"], "Mi DJ")
+            self.assertEqual(restored.view["artist"], "Artista LRC")
+            self.assertEqual(restored.view["guestLrc"], "pista.lrc")
+            self.assertEqual([line["text"] for line in restored.raw_lyrics], ["Primera línea", "Segunda línea"])
+        finally:
+            restored.shutdown()
+            restored.deleteLater()
+
+    def test_guest_restore_falls_back_without_lrc(self):
+        lrc = self.path / "temporal.lrc"
+        lrc.write_text("[00:00.00]Hola", encoding="utf-8")
+        c = self.controller
+        c.startGuest("Mi DJ", "Invitado", QUrl.fromLocalFile(str(lrc)))
+        c.smoke = False
+        c.save()
+        c.smoke = True
+        lrc.unlink()
+        restored = Controller(self.path / "native", smoke=True)
+        restored.timer.stop()
+        try:
+            self.assertTrue(restored.restoreGuest())
+            self.assertTrue(restored.view["guest"])
+            self.assertEqual(restored.view["title"], "Mi DJ")
+            self.assertEqual(restored.view["artist"], "Invitado")
+            self.assertEqual(restored.raw_lyrics, [])
+            self.assertEqual(restored.settings["guestLrcPath"], "")
+            self.assertIn("LRC", restored.view["message"])
+        finally:
+            restored.shutdown()
+            restored.deleteLater()
+
+    def test_guest_settings_round_trip_import(self):
+        lrc = self.path / "importada.lrc"
+        lrc.write_text("[ti:Título importado]\n[ar:Artista importado]\n[00:00.00]Hola\n[00:02.00]Adiós", encoding="utf-8")
+        c = self.controller
+        self.assertTrue(c.startGuest("", "", QUrl.fromLocalFile(str(lrc))))
+        backup = self.path / "guest-settings.json"
+        c.exportSettings(QUrl.fromLocalFile(str(backup)))
+        other = Controller(self.path / "otro", smoke=True)
+        other.timer.stop()
+        try:
+            other.importSettings(QUrl.fromLocalFile(str(backup)))
+            self.assertTrue(other.view["guest"])
+            self.assertTrue(other.settings["guestMode"])
+            self.assertEqual(other.view["title"], "Título importado")
+            self.assertEqual(other.view["artist"], "Artista importado")
+            self.assertEqual(other.view["guestLrc"], "importada.lrc")
+            self.assertEqual([line["text"] for line in other.raw_lyrics], ["Hola", "Adiós"])
+            self.assertEqual(other.settings["guestLrcPath"], str(lrc))
+            self.assertEqual(other.view["message"], "Ajustes, presets y calibraciones importados.")
+        finally:
+            other.shutdown()
+            other.deleteLater()
+
+    def test_guest_import_reports_missing_lrc(self):
+        lrc = self.path / "perdida.lrc"
+        lrc.write_text("[00:00.00]Hola", encoding="utf-8")
+        c = self.controller
+        c.startGuest("Sesión", "DJ", QUrl.fromLocalFile(str(lrc)))
+        backup = self.path / "guest-missing.json"
+        c.exportSettings(QUrl.fromLocalFile(str(backup)))
+        lrc.unlink()
+        other = Controller(self.path / "otro", smoke=True)
+        other.timer.stop()
+        try:
+            other.importSettings(QUrl.fromLocalFile(str(backup)))
+            self.assertTrue(other.view["guest"])
+            self.assertEqual(other.view["title"], "Sesión")
+            self.assertEqual(other.view["artist"], "DJ")
+            self.assertEqual(other.raw_lyrics, [])
+            self.assertIn("No se pudo cargar el LRC guardado", other.view["message"])
+            self.assertIn("importados", other.view["message"])
+        finally:
+            other.shutdown()
+            other.deleteLater()
+
+    def test_invalid_guest_lrc_keeps_current_track(self):
+        good = self.path / "bien.lrc"
+        good.write_text("[00:00.00]Hola", encoding="utf-8")
+        bad = self.path / "mal.lrc"
+        bad.write_text("sin tiempos", encoding="utf-8")
+        c = self.controller
+        self.assertTrue(c.startGuest("Bien", "DJ", QUrl.fromLocalFile(str(good))))
+        self.assertFalse(c.startGuest("Mal", "DJ", QUrl.fromLocalFile(str(bad))))
+        self.assertTrue(c.view["guest"])
+        self.assertEqual(c.view["title"], "Bien")
+        self.assertIn("LRC", c.view["message"])
+
+    def test_guest_nudge_shift_and_clear_keep_state(self):
+        lrc = self.path / "ajuste.lrc"
+        lrc.write_text("[ti:Título LRC]\n[ar:Artista LRC]\n[00:00.00]Primera\n[00:02.00]Segunda", encoding="utf-8")
+        c = self.controller
+        c.startGuest("", "", QUrl.fromLocalFile(str(lrc)))
+        c.syncGuest(False, 2.1)
+        c.tick()
+        self.assertEqual(c.lyric["text"], "Segunda")
+        c.syncGuest(c.view["playing"], max(0, c.position - .5))
+        c.tick()
+        self.assertEqual(c.lyric["text"], "Primera")
+        self.assertFalse(c.view["playing"])
+        c.syncGuest(True, c.position + .5)
+        c.tick()
+        self.assertTrue(c.view["playing"])
+        self.assertEqual(c.lyric["text"], "Segunda")
+        c.clearGuestLrc()
+        c.tick()
+        self.assertTrue(c.view["guest"])
+        self.assertEqual(c.view["title"], "Título LRC")
+        self.assertEqual(c.view["artist"], "Artista LRC")
+        self.assertEqual(c.view["guestLrc"], "")
+        self.assertEqual(c.raw_lyrics, [])
+        self.assertEqual(c.settings["guestLrcPath"], "")
+        self.assertTrue(c.view["playing"])
+
     def test_settings_transfer_preserves_presets_and_calibration(self):
         c = self.controller
         c.setSetting("eventScreen", "Proyector")

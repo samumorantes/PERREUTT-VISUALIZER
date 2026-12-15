@@ -48,7 +48,12 @@ def read_guest_lyrics(path):
     lines = backend.parse_local_lrc(text)
     if not valid_timeline(lines, 0) or lines[-1]["t"] > 86400:
         raise ValueError("El archivo no contiene una letra LRC con tiempos válidos.")
-    return lines
+    meta = {}
+    for key, name in (("ti", "title"), ("ar", "artist")):
+        tag = re.search(rf"^\[{key}:[ \t]*([^\]\r\n]{{1,160}}?)[ \t]*\]", text, re.MULTILINE | re.IGNORECASE)
+        if tag:
+            meta[name] = tag.group(1)
+    return lines, meta
 
 
 def prepare_track(track, token, cache):

@@ -93,12 +93,14 @@ class Controller(QObject):
         self.lab_track = None
         self.logout_pending = False
         saved_client = backend.saved_client_id()
+        saved_guest_lrc = self._settings.get("guestLrcPath") or ""
+        guest_lrc_url = QUrl.fromLocalFile(saved_guest_lrc) if saved_guest_lrc and Path(saved_guest_lrc).is_file() else QUrl()
         self._view = dict(title="FIESTA", artist="Aplicación nativa · GPU", cover="", playing=False,
                           status="Conectando con Spotify…", genre="Sin clasificar", genreKey="auto",
                           genreOrigin="", audio="Esperando reproducción", duration=0.0, chill=False,
                           queue="", offset=0.0, bpm=0.0, demo=False, message="", loggedIn=False,
                           palette=self.cover_palette, preset="", qrImage="", qrUrl="", qualityScale=1.0,
-                          nextCover="", guest=False, guestLrc="", labUrl="", labQr="", labQueue=[],
+                          nextCover="", guest=False, guestLrc="", guestLrcUrl=guest_lrc_url, labUrl="", labQr="", labQueue=[],
                           clientConfigured=bool(saved_client) and saved_client != backend.DEFAULT_CLIENT_ID and not smoke,
                           credentialsImported=imported,
                           version=VERSION, updateVersion="", updatePage="", updateDownload="", updateStatus="",
@@ -142,7 +144,7 @@ class Controller(QObject):
             self.receive({"kind": "state", "data": self.smoke_state(), "received_at": time.monotonic()})
         else:
             if self._settings["guestMode"]:
-                self.startGuest("", "", QUrl())
+                self.restoreGuest()
             for target in (self.playback_worker, self.audio_worker, self.job_worker, self.preload_worker, self.translator.run):
                 threading.Thread(target=target, daemon=True).start()
             QTimer.singleShot(20000, self, self.checkUpdate)
@@ -387,16 +389,21 @@ class Controller(QObject):
             self.set_view(message="No se pudo importar la configuración. Los ajustes actuales siguen guardados.")
             return
         self.base_settings, self.track_settings, self.presets_store = settings, tracks, presets
-        if settings["guestMode"] != bool(self.state.get("guest")):
-            if settings["guestMode"]:
-                self.startGuest("", "", QUrl())
-            else:
+        self._settings = copy.deepcopy(settings)
+        missing_lrc = False
+        if settings["guestMode"]:
+            missing_lrc = self.restoreGuest()
+        else:
+            if self.state.get("guest"):
                 self.returnSpotify()
+            lrc = settings.get("guestLrcPath") or ""
+            self.set_view(guestLrcUrl=QUrl.fromLocalFile(lrc) if lrc and Path(lrc).is_file() else QUrl())
         self.apply_music_preset()
         self.scheduler.reset(time.monotonic(), reset_adaptation=True)
         self.grid_cursor = -1
         self.clearPulse.emit()
-        self.set_view(message="Ajustes, presets y calibraciones importados.")
+        self.set_view(message="Ajustes, presets y calibraciones importados." +
+                      (" No se pudo cargar el LRC guardado; carga otro archivo." if missing_lrc else ""))
 
     def rephrase(self):
         duration = self._view.get("duration", 0)
@@ -490,7 +497,7 @@ class Controller(QObject):
         self.rephrase()
         self.refresh_profile()
         self.clearPulse.emit()
-        self.set_view(message="Configuración restablecida. Tus presets se conservan.")
+        self.set_view(message="Configuración restablecida. Tus presets se conservan.", guestLrcUrl=QUrl())
         self.save_timer.start(300)
 
     @Slot()
@@ -609,24 +616,32 @@ class Controller(QObject):
             QGuiApplication.clipboard().setText(self.lab_server.pin)
             self.set_view(message="PIN de la mesa copiado.")
 
-    @Slot(str, str, QUrl)
+    @Slot(str, str, QUrl, result=bool)
     def startGuest(self, title, artist, url):
         path = None
-        lines = []
+        lines, meta = [], {}
         if not url.isEmpty():
             path = Path(url.toLocalFile()) if url.isLocalFile() else None
             try:
                 if path is None or path.suffix.lower() != ".lrc":
                     raise ValueError("Elige un archivo LRC local.")
-                lines = read_guest_lyrics(path)
+                lines, meta = read_guest_lyrics(path)
             except (OSError, UnicodeError, ValueError) as exc:
                 self.set_view(message=str(exc) if isinstance(exc, ValueError) and not isinstance(exc, UnicodeError)
                               else "No se pudo leer el archivo LRC. Usa texto UTF-8.")
-                return
-        title = lab.tidy(title, 96) or (path.stem[:96] if path else "Modo invitado")
-        artist = lab.tidy(artist, 96)
+                return False
+        self._apply_guest(title, artist, path, lines, meta)
+        return True
+
+    def _apply_guest(self, title, artist, path, lines, meta):
+        title = lab.tidy(title, 96) or lab.tidy(meta.get("title"), 96) or (path.stem[:96] if path else "Modo invitado")
+        artist = lab.tidy(artist, 96) or lab.tidy(meta.get("artist"), 96)
         track_id = "guest:" + hashlib.sha256(f"{title}\0{artist}\0{path or ''}".encode()).hexdigest()[:24]
+        guest = dict(guestTitle="" if title == "Modo invitado" else title, guestArtist=artist,
+                     guestLrcPath=str(path) if path else "")
+        self.base_settings.update(guest)
         self.base_settings["guestMode"] = self._settings["guestMode"] = True
+        self._settings.update(guest)
         self.playback_revision += 1
         self.cancel_track_transition()
         self.loaded_track = None
@@ -634,10 +649,43 @@ class Controller(QObject):
         duration = max(lines[-1].get("end", lines[-1]["t"]), lines[-1]["t"]) + 5 if lines else 0
         data = dict(guest=True, track=dict(id=track_id, name=title, artist=artist, duration_ms=duration*1000),
                     is_playing=not lines, lyrics=lines, lyrics_status="LRC local" if lines else "", progress_ms=0)
-        self.set_view(guestLrc=path.name if path else "", nextCover="", queue="", qrImage="", message="")
+        self.set_view(guestLrc=path.name if path else "", guestLrcUrl=QUrl.fromLocalFile(str(path)) if path else QUrl(),
+                      nextCover="", queue="", qrImage="", message="")
         self.receive(dict(kind="state", data=data, received_at=time.monotonic()))
         self.settingsChanged.emit()
         self.save_timer.start(300)
+
+    def restoreGuest(self):
+        title, artist = self._settings.get("guestTitle", ""), self._settings.get("guestArtist", "")
+        saved = self._settings.get("guestLrcPath", "")
+        path = Path(saved) if saved else None
+        if path:
+            try:
+                if path.suffix.lower() != ".lrc":
+                    raise ValueError()
+                lines, meta = read_guest_lyrics(path)
+                self._apply_guest(title, artist, path, lines, meta)
+                return False
+            except (OSError, UnicodeError, ValueError):
+                pass
+        self._apply_guest(title, artist, None, [], {})
+        if path:
+            self.set_view(message="No se pudo cargar el LRC guardado; carga otro archivo.")
+            return True
+        return False
+
+    @Slot()
+    def clearGuestLrc(self):
+        if self.state.get("guest"):
+            playing, position = self.clock.playing, self.clock.read()
+            self.startGuest(self._settings.get("guestTitle", ""), self._settings.get("guestArtist", ""), QUrl())
+            if self.state.get("guest"):
+                self.syncGuest(playing, max(0, position))
+        else:
+            self.base_settings["guestLrcPath"] = self._settings["guestLrcPath"] = ""
+            self.set_view(guestLrc="", guestLrcUrl=QUrl(), message="LRC quitado.")
+            self.settingsChanged.emit()
+            self.save_timer.start(300)
 
     @Slot(bool, float)
     def syncGuest(self, playing, position):

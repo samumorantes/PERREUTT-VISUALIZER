@@ -16,6 +16,7 @@ DEFAULTS = dict(mood="auto", source="loopback", timing="beats", strength=85.0,
                 flicker=True, tilt=True, refresh=True, fish=True, transition="tv",
                 customPal=False, customPalCols=["#5a2a91", "#8f3f7d", "#2a6b91", "#c46a3f", "#3f915a"],
                 globalLock=False, easterEggs=True, guestMode=False,
+                guestTitle="", guestArtist="", guestLrcPath="",
                 eventMode=False, eventScreen="", eventWatchdog=False, labQrEnabled=True, labSecond=False)
 RANGES = {"strength": (0,100), "threshold": (1.5,10), "bassGain": (0,200), "trebleGain": (0,200), "lens": (0,100),
           "scan": (0,100), "mask": (0,100), "vignette": (0,100), "grain": (0,100),
@@ -68,7 +69,7 @@ GENRE_VISUAL_PRESETS = {
                       customPalCols=["#fe1bb0","#7428ed","#00cce5","#272477","#a512bd"])),
 }
 PRESET_KEYS = set(DEFAULTS) - {"mood","autoQuality","quality","source","threshold","autoThreshold","bassGain","trebleGain","fromLang","toLang","globalLock","reducedMotion",
-                               "guestMode","eventMode","eventScreen","eventWatchdog","labQrEnabled","labSecond"}
+                               "guestMode","guestTitle","guestArtist","guestLrcPath","eventMode","eventScreen","eventWatchdog","labQrEnabled","labSecond"}
 WEB_KEYS = dict(fs="fontSize",lensStrength="lens",mode="palette",flashStrength="strength",vig="vignette",noise="grain",moodOverride="mood")
 
 def clean_setting(key, value):
@@ -88,6 +89,14 @@ def clean_setting(key, value):
     if key == "customPalCols":
         if isinstance(value,list) and len(value)==5 and all(isinstance(c,str) and re.fullmatch(r"#[0-9a-fA-F]{6}",c) for c in value):
             return list(value)
+        return None
+    if key in ("guestTitle", "guestArtist"):
+        if isinstance(value, str) and len(value) <= 96 and (not value or value.isprintable()):
+            return value.strip()
+        return None
+    if key == "guestLrcPath":
+        if isinstance(value, str) and len(value) <= 1000 and (not value or value.isprintable()):
+            return value
         return None
     if key == "eventScreen":
         return value if isinstance(value, str) and len(value) <= 200 and (not value or value.isprintable()) else None

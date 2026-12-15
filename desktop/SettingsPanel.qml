@@ -9,7 +9,18 @@ Popup {
     required property Item visualSource
     property bool translationDisplay: false
     property int currentTab: 0
-    property url guestFile
+    property url guestFile: bridge.view.guestLrcUrl
+    function clockText(value) {
+        var s = Math.max(0, value || 0), m = Math.floor(s / 60), r = s - m * 60
+        return m + ":" + (r < 10 ? "0" : "") + r.toFixed(1)
+    }
+    function guestLrcName() {
+        var pending = guestFile.toString()
+        if (!pending.length) return bridge.view.guestLrc
+        if (pending === String(bridge.view.guestLrcUrl || "")) return bridge.view.guestLrc || pending.split("/").pop()
+        var name = pending.split("/").pop()
+        try { return decodeURIComponent(name) } catch (e) { return name }
+    }
     width: Math.min(430, parent.width - 24)
     height: Math.min(740, parent.height - 88)
     x: parent.width - width - 16; y: 68
@@ -346,32 +357,52 @@ Popup {
         Column {
             spacing: 10
             Heading { text: "MODO INVITADO" }
-            Hint { text: "Reproduce tu música en este equipo. Puedes cargar una letra LRC y sincronizarla a mano." }
+            Hint { text: "Reproduce tu música en este equipo. Pulsa Empezar al iniciar la canción o carga un LRC para seguir la letra." }
             Input { id: guestTitle; placeholderText: "Título (opcional)"; Accessible.name: placeholderText; maximumLength: 96
-                text: bridge.view.guest && bridge.view.title !== "Modo invitado" ? bridge.view.title : "" }
+                Component.onCompleted: text = bridge.settings.guestTitle || "" }
             Input { id: guestArtist; placeholderText: "Artista (opcional)"; Accessible.name: placeholderText; maximumLength: 96
-                text: bridge.view.guest ? bridge.view.artist : "" }
+                Component.onCompleted: text = bridge.settings.guestArtist || "" }
             Row {
                 spacing: 8
                 GlassButton { text: "Elegir LRC"; onClicked: chooseLrc.open() }
-                GlassButton { text: "Quitar LRC"; visible: panel.guestFile.toString().length > 0
-                    onClicked: panel.guestFile = "" }
+                GlassButton { text: "Quitar LRC"; visible: panel.guestFile.toString().length > 0 || bridge.view.guestLrc.length > 0
+                    onClicked: { panel.guestFile = ""; bridge.clearGuestLrc() } }
             }
             Hint {
-                visible: text.length > 0
-                text: panel.guestFile.toString().split("/").pop() || (bridge.view.guestLrc ? "Cargado: " + bridge.view.guestLrc : "")
+                visible: panel.guestFile.toString().length > 0 || bridge.view.guestLrc.length > 0
+                text: "LRC: " + panel.guestLrcName()
             }
-            GlassButton { width: parent.width; text: bridge.view.guest ? "Aplicar pista invitada" : "Activar modo invitado";
-                onClicked: bridge.startGuest(guestTitle.text, guestArtist.text, panel.guestFile) }
+            GlassButton { width: parent.width; text: bridge.view.guest ? "Aplicar pista invitada" : "Activar modo invitado"
+                onClicked: {
+                    var pending = panel.guestFile.toString(), loaded = String(bridge.view.guestLrcUrl || "")
+                    var newFile = pending.length > 0 && pending !== loaded
+                    var unchanged = guestTitle.text === (bridge.settings.guestTitle || "")
+                    if (bridge.startGuest(unchanged && newFile ? "" : guestTitle.text, guestArtist.text, panel.guestFile)) {
+                        guestTitle.text = bridge.settings.guestTitle || ""
+                        guestArtist.text = bridge.settings.guestArtist || ""
+                    }
+                } }
             Row {
                 visible: bridge.view.guest; spacing: 8
-                GlassButton { text: bridge.view.playing ? "Pausar visualizador" : "Empezar / continuar"
+                GlassButton { text: bridge.view.playing ? "Pausar" : "Empezar / continuar"
                     onClicked: bridge.syncGuest(!bridge.view.playing, bridge.position) }
                 GlassButton { text: "Volver a Spotify"; onClicked: bridge.returnSpotify() }
             }
+            Hint { visible: bridge.view.guest && bridge.view.guestLrc.length > 0
+                text: "Si la letra va temprano, pulsa -0.5 s; si va tarde, +0.5 s. 0:00 vuelve al inicio." }
+            Row {
+                visible: bridge.view.guest; spacing: 8
+                Label { width: 58; height: 38; text: panel.clockText(bridge.position); color: "white"; font.pixelSize: 14; font.bold: true; verticalAlignment: Text.AlignVCenter }
+                GlassButton { text: "-0.5 s"; Accessible.name: "Atrasar la letra medio segundo"
+                    onClicked: bridge.syncGuest(bridge.view.playing, Math.max(0, bridge.position - .5)) }
+                GlassButton { text: "+0.5 s"; Accessible.name: "Adelantar la letra medio segundo"
+                    onClicked: bridge.syncGuest(bridge.view.playing, bridge.position + .5) }
+                GlassButton { text: "0:00"; Accessible.name: "Volver al inicio de la letra"
+                    onClicked: bridge.syncGuest(bridge.view.playing, 0) }
+            }
             Row {
                 visible: bridge.view.guest && bridge.view.guestLrc.length > 0; width: parent.width; spacing: 8
-                Input { id: seekSeconds; width: parent.width - seekButton.width - 8; placeholderText: "Tiempo en segundos"; Accessible.name: placeholderText
+                Input { id: seekSeconds; width: parent.width - seekButton.width - 8; placeholderText: "Ir a un segundo exacto"; Accessible.name: placeholderText
                     validator: DoubleValidator { bottom: 0; top: 86400; decimals: 2; notation: DoubleValidator.StandardNotation; locale: "C" } }
                 GlassButton { id: seekButton; text: "Sincronizar"; enabled: seekSeconds.acceptableInput
                     onClicked: bridge.syncGuest(true, Number(seekSeconds.text)) }

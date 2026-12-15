@@ -1,4 +1,4 @@
-param([switch]$SkipBuild, [string]$Compiler, [string]$Version = '2.8.0',
+param([switch]$SkipBuild, [string]$Compiler, [string]$Version = '2.9.0',
       [string]$SignThumbprint = $env:FIESTA_WINDOWS_CERT_SHA1, [string]$SignTool)
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot

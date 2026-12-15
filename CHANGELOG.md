@@ -1,5 +1,18 @@
 # FIESTA — changelog
 
+## 2.9.0 — 2026-12-15
+- **Modo invitado:** recuerda título, artista y archivo LRC al reiniciar o
+  volver a Spotify. Si el LRC guardado falta o no se puede leer, arranca sin
+  letra y lo avisa.
+- **LRC:** usa las etiquetas `[ti:]` y `[ar:]` cuando dejas título o artista
+  vacíos; lo que escribas a mano tiene prioridad.
+- **Sincronía:** muestra el tiempo actual y añade **-0.5 s**, **+0.5 s** y
+  **0:00** para ajustar la letra sin escribir segundos. **Quitar LRC** se aplica
+  al momento y conserva la pista. El campo de segundos sigue disponible para
+  saltos exactos.
+- **Control en pantalla:** botón **Pausar / Empezar** en la barra superior
+  cuando el modo invitado está activo.
+
 ## 2.8.0 — 2026-12-15
 - **Spotify en un clic:** Ajustes → Equipo conecta con la app pública de FIESTA
   (OAuth PKCE) sin crear una app ni pegar un Client ID. «Usar mi propia app de

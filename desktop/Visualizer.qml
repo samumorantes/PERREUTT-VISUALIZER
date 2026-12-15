@@ -290,6 +290,9 @@ ApplicationWindow {
         anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 16; spacing: 8
         opacity: win.uiAwake || settingsDrawer.opened ? 1 : 0
         GlassButton { text: bridge.view.chill ? "Fluido · F" : "Fiesta · F"; onClicked: win.toggleMode() }
+        GlassButton { visible: bridge.view.guest && !win.translationDisplay; text: bridge.view.playing ? "Pausar" : "Empezar"
+            Accessible.name: text + " visualizador"
+            onClicked: bridge.syncGuest(!bridge.view.playing, bridge.position) }
         GlassButton { text: "QR"; visible: win.labOnDisplay || !bridge.view.guest; onClicked: win.toggleQR() }
         GlassButton { text: "Actualización"; visible: bridge.view.updateVersion.length > 0 && !win.translationDisplay
             onClicked: { settingsDrawer.currentTab = 5; settingsDrawer.open() } }

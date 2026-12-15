@@ -108,10 +108,15 @@ trabajan fuera del hilo de la interfaz. No incluye Electron, Chromium ni WebView
 ## Evento
 
 - **Invitado.** Reproduce música en cualquier reproductor del equipo. En
-  **Evento**, puedes escribir título y artista y elegir un LRC UTF-8. Con
-  letra cargada, pulsa **Empezar / continuar** al iniciar la pista o escribe
-  el tiempo de tu reproductor en segundos y pulsa **Sincronizar**. La pausa
-  del visualizador y el reloj LRC se controlan desde FIESTA.
+  **Evento**, escribe título y artista (si los dejas vacíos, usa las etiquetas
+  `[ti:]` y `[ar:]` del LRC) y elige un LRC UTF-8. Con letra cargada, pulsa
+  **Empezar / continuar** al iniciar la pista, ajusta con **-0.5 s / +0.5 s**
+  (menos si la letra va temprano, más si va tarde) o escribe el tiempo de tu
+  reproductor en segundos y pulsa **Sincronizar**; **0:00** vuelve al inicio.
+  **Pausar / Empezar** también está en la barra superior de la pantalla.
+  FIESTA recuerda título, artista y LRC al reiniciar; si el archivo ya no está,
+  arranca sin letra y lo avisa. **Quitar LRC** elimina la letra al momento y
+  conserva la pista.
 - **Peticiones.** Pulsa **Abrir peticiones** para mostrar el QR y la primera
   petición en la tele. Los móviles usan la misma Wi-Fi. Abre la mesa del
   anfitrión y pega el PIN copiado desde FIESTA. Puedes mostrar LAB también

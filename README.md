@@ -69,7 +69,8 @@ python -m perreutt_lab.lab
    [BlackHole y la salida múltiple](docs/PLATFORMS.md#macos).
 2. Abre **Ajustes → Equipo** y pulsa **Conectar con Spotify**: se abre el
    navegador, aceptas el acceso y FIESTA se conecta solo. Para otro
-   reproductor, abre **Evento** y activa el modo invitado.
+   reproductor, abre **Evento** y activa el modo invitado: recuerda la última
+   pista y su LRC.
 3. Reproduce música en el mismo equipo y elige **Ritmo → Percusión del sistema**.
 
 Los datos personales se guardan fuera del programa. Consulta las

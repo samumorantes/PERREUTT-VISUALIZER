@@ -8,7 +8,7 @@ from pathlib import Path
 from PySide6.QtCore import QCoreApplication
 
 from desktop.controller import Controller
-from desktop.preferences import DEFAULTS, GENRE_VISUAL_PRESETS, validate, egg_kind, find_preset
+from desktop.preferences import DEFAULTS, GENRE_VISUAL_PRESETS, PRESET_KEYS, validate, egg_kind, find_preset
 
 
 class NativePreferencesTests(unittest.TestCase):
@@ -150,6 +150,15 @@ class NativePreferencesTests(unittest.TestCase):
         previous=copy.deepcopy(self.c.settings)
         self.c.applyGenreStyle('unknown')
         self.assertEqual(self.c.settings,previous)
+
+    def test_guest_settings_are_validated_and_kept_out_of_presets(self):
+        self.assertEqual(validate(dict(guestMode=True, guestTitle=' ' + 'x' * 120, guestArtist='  Ana  ',
+                                       guestLrcPath='C:\\musica\\tema.lrc\n')),
+                         dict(guestMode=True, guestArtist='Ana'))
+        self.assertEqual(validate(dict(guestTitle='Tema', guestArtist='Ana', guestLrcPath='C:\\musica\\tema.lrc')),
+                         dict(guestTitle='Tema', guestArtist='Ana', guestLrcPath='C:\\musica\\tema.lrc'))
+        for key in ('guestMode', 'guestTitle', 'guestArtist', 'guestLrcPath'):
+            self.assertNotIn(key, PRESET_KEYS)
 
 
 if __name__ == '__main__':
